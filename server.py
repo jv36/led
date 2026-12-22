@@ -458,7 +458,7 @@ def bus_screen():
             if best is None or eta < best[0]:
                 best = (eta, line, r, source)
     if best is None:
-        return None, "no bus", None
+        return None, "sem autocarros", None
     eta, line, row, source = best
     dest = str(row.get("destination") or "").strip()
     if not dest and (pattern := row.get("pattern")):
@@ -479,6 +479,23 @@ def bus_logo(source):
     height = 8
     width = max(1, round(logo.width * height / logo.height))
     return logo.resize((width, height), resample)
+
+
+def bus_message_frame(text, color):
+    # status messages like "no stop" or "sem autocarros": 16px when it fits, else an 8px row centered
+    rows = text_preview(text)["rows"]
+    if len(rows[0]) <= 64:
+        img = Image.new("RGB", (64, 16))
+        paint(img, rows, (64 - len(rows[0])) // 2, color)
+        return img
+    rows = small_text_preview(text)["rows"]
+    tw = len(rows[0]) if rows else 0
+    img = Image.new("RGB", (64, 16))
+    if tw:
+        strip = Image.new("RGB", (tw, 8))
+        paint(strip, rows, 0, color)
+        img.paste(strip, ((64 - tw) // 2, 4))
+    return img
 
 
 def bus_top_frame(source, text, color):
@@ -710,7 +727,7 @@ def show_screen(name, force=True, switching=False):
         if not force and drawn.get(name) == (source, text, color, dest):
             return
         if source is None:
-            img = compose(None, text, color)
+            img = bus_message_frame(text, color)
             if switching:
                 wipe(img)
             buf = io.BytesIO()
@@ -932,7 +949,7 @@ class Handler(BaseHTTPRequestHandler):
             if name == "bus":
                 source, text, dest = bus_screen()
                 if source is None:
-                    g = marked_grid(lambda c: compose(None, text, c))
+                    g = marked_grid(lambda c: bus_message_frame(text, c))
                 else:
                     g = marked_grid(lambda c: bus_top_frame(source, text, c))
                     if dest and (rows := small_text_preview(dest)["rows"]) and rows[0]:

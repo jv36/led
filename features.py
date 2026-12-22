@@ -136,9 +136,9 @@ def fetch_bus_headsign(pattern_id):
 
 
 def bus_text(seconds):
-    """Wait time in at most three characters, next to a four-digit line: "now", "12m" or "1h"."""
+    """Wait time in at most five characters, next to a four-digit line: "agora", "12m" or "1h"."""
     if seconds <= 45:
-        return "now"
+        return "agora"
     minutes = math.ceil(seconds / 60)
     if minutes < 100:
         return f"{minutes}m"
@@ -251,7 +251,7 @@ if __name__ == "__main__":
     assert bus_line("[FR6KW][1H6XC]4:7324:0:1:1330") == "7324" and bus_line("bad") is None
     assert bus_pattern("[6SZUY][KJTOU]A-U:6305:0:1:1350") == "[KJTOU]rt:6305:0:1"
     assert bus_pattern("[FR6KW][1H6XC]4:7324:0:1:1330") == "[1H6XC]rt:7324:0:1" and bus_pattern("bad") is None
-    assert bus_text(-10) == "now" and bus_text(45) == "now" and bus_text(46) == "1m" and bus_text(59) == "1m"
+    assert bus_text(-10) == "agora" and bus_text(45) == "agora" and bus_text(46) == "1m" and bus_text(59) == "1m"
     assert bus_text(60) == "1m" and bus_text(61) == "2m" and bus_text(59 * 60) == "59m" and bus_text(99 * 60) == "99m"
     assert bus_text(100 * 60) == "1h" and bus_text(23 * 3600) == "23h"
     assert calendar_text(None, now) == "free"
