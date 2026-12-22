@@ -70,6 +70,11 @@ def font():
     return ImageFont.truetype(str(FONT), 16)
 
 
+@lru_cache(maxsize=1)
+def font8():
+    return ImageFont.truetype(str(FONT), 8)
+
+
 @lru_cache(maxsize=64)
 def emoji(char, size):
     # pypixelcolor keeps the file on disk but decodes and resizes it on every call
@@ -204,6 +209,23 @@ def text_preview(text):
         cells.append([["1" if img.getpixel((x, y)) >= 128 else "" for x in range(img.width)] for y in range(16)])
     rows = [sum((c[y] for c in cells), []) for y in range(16)]
     return {"w": len(rows[0]), "rows": rows}
+
+
+@lru_cache(maxsize=512)
+def small_text_preview(text):
+    # Half-height text for the bus screen's two rows: Unifont at 8px, one LED per pixel.
+    # Cached, so callers must not change what it returns.
+    text = str(text)[:80]
+    rows = [[] for _ in range(8)]
+    if not text:
+        return {"w": 0, "rows": rows}
+    f = font8()
+    probe = ImageDraw.Draw(Image.new("L", (1, 1)))
+    w = max(1, math.ceil(probe.textlength(text, font=f)))
+    mask = Image.new("L", (w, 8), 0)
+    ImageDraw.Draw(mask).text((0, 0), text, fill=255, font=f)
+    rows = [["1" if mask.getpixel((x, y)) >= 64 else "" for x in range(w)] for y in range(8)]
+    return {"w": w, "rows": rows}
 
 
 # What the panel shows now, as an image, so a mode switch can wipe from it to the new
@@ -416,11 +438,12 @@ def bus_etas(stop_id, source="unir"):
 def bus_screen():
     stops = config["bus"]["stops"]
     if not stops:
-        return None, "no stop"
+        return None, "no stop", None
     with ThreadPoolExecutor(max_workers=min(8, len(stops))) as pool:
         fetched = list(pool.map(lambda s: (s, bus_etas(s["id"], s.get("source", "unir"))), stops))
     best = None
     for s, rows in fetched:
+        source = s.get("source", "unir")
         lines = set(s.get("lines") or [])
         for r in rows:
             line = r.get("line")
@@ -433,11 +456,89 @@ def bus_screen():
             if eta < -45:  # already passed, or the feed stopped updating it
                 continue
             if best is None or eta < best[0]:
-                best = (eta, line)
+                best = (eta, line, r, source)
     if best is None:
-        return None, "no bus"
-    eta, line = best
-    return None, f"{line} {features.bus_text(max(0, eta))}"
+        return None, "no bus", None
+    eta, line, row, source = best
+    dest = str(row.get("destination") or "").strip()
+    if not dest and (pattern := row.get("pattern")):
+        try:
+            dest = features.fetch_bus_headsign(pattern)
+        except Exception as e:
+            print(f"bus destination failed for {pattern}: {e}", flush=True)
+    return source, f"{line} {features.bus_text(max(0, eta))}", dest[:80]
+
+
+@lru_cache(maxsize=4)
+def bus_logo(source):
+    path = Path(__file__).resolve().parent / "assets" / f"{source}.png"
+    if not path.exists():
+        return None
+    logo = Image.open(path).convert("RGBA")
+    resample = getattr(Image, "Resampling", Image).LANCZOS
+    height = 8
+    width = max(1, round(logo.width * height / logo.height))
+    return logo.resize((width, height), resample)
+
+
+def bus_top_frame(source, text, color):
+    # top row of the bus screen: small operator logo, line and wait time
+    img = Image.new("RGB", (64, 16))
+    rows = small_text_preview(text)["rows"]
+    tw = len(rows[0]) if rows else 0
+    logo = bus_logo(source) if source else None
+    lw = logo.width if logo else 0
+    gap = 2 if logo else 0
+    x = (64 - (lw + gap + tw)) // 2
+    if logo:
+        img.paste(logo, (x, 0), logo)
+    if tw:
+        paint(img, rows, x + lw + gap, color)
+    return img
+
+
+def bus_scroll_positions(overflow):
+    # at most ~61 frames keeps the scrolling GIF under pypixelcolor's 12 KB send window
+    step = max(1, math.ceil(overflow / 60))
+    positions = list(range(0, overflow + 1, step))
+    if positions[-1] != overflow:
+        positions.append(overflow)
+    return step, positions
+
+
+def bus_image(source, text, dest, color):
+    # returns (hex_string, extension, first frame); the destination scrolls if it does not fit
+    top = bus_top_frame(source, text, color)
+    rows = small_text_preview(dest)["rows"] if dest else []
+    tw = len(rows[0]) if rows else 0
+    if tw == 0:
+        buf = io.BytesIO()
+        top.save(buf, "PNG")
+        return buf.getvalue().hex(), ".png", top
+    strip = Image.new("RGB", (tw, 8))
+    paint(strip, rows, 0, color)
+    if tw <= 64:
+        img = top.copy()
+        img.paste(strip, ((64 - tw) // 2, 8))
+        buf = io.BytesIO()
+        img.save(buf, "PNG")
+        return buf.getvalue().hex(), ".png", img
+    overflow = tw - 64
+    step, positions = bus_scroll_positions(overflow)
+    frames = []
+    for x in positions:
+        frame = top.copy()
+        frame.paste(strip, (-x, 8))
+        frames.append(frame)
+    durations = [TITLE_PAUSE_MS] + [TITLE_MS * step] * (len(frames) - 2) + [TITLE_PAUSE_MS]
+    # a small palette keeps the GIF small without changing the visible colors much
+    try:
+        indexed = [frame.quantize(colors=16, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE) for frame in frames]
+    except AttributeError:
+        indexed = [frame.quantize(colors=16) for frame in frames]
+    buf = io.BytesIO()
+    indexed[0].save(buf, "GIF", save_all=True, append_images=indexed[1:], duration=durations, loop=0)
+    return buf.getvalue().hex(), ".gif", frames[0]
 
 
 # The calendar's second page, the event title. A title that fits is shown still and
@@ -603,6 +704,27 @@ def busy_tick():
 
 
 def show_screen(name, force=True, switching=False):
+    if name == "bus":
+        source, text, dest = bus_screen()
+        color = config["bus"]["color"]
+        if not force and drawn.get(name) == (source, text, color, dest):
+            return
+        if source is None:
+            img = compose(None, text, color)
+            if switching:
+                wipe(img)
+            buf = io.BytesIO()
+            img.save(buf, "PNG")
+            run("send_image_hex", {"hex_string": buf.getvalue().hex(), "file_extension": ".png"})
+            screen["img"] = img
+        else:
+            hex_string, ext, first = bus_image(source, text, dest or "", color)
+            if switching:
+                wipe(first)
+            run("send_image_hex", {"hex_string": hex_string, "file_extension": ext})
+            screen["img"] = first
+        drawn[name] = (source, text, color, dest)
+        return
     icon, text = SCREENS[name]()
     color = config[name]["color"]
     title = cache.get("title") if name == "calendar" else None
@@ -807,6 +929,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, text_preview(parse_qs(url.query).get("text", [""])[0]))
         if url.path in ("/preview/weather", "/preview/calendar", "/preview/npm", "/preview/bus"):
             name = url.path.rsplit("/", 1)[1]
+            if name == "bus":
+                source, text, dest = bus_screen()
+                if source is None:
+                    g = marked_grid(lambda c: compose(None, text, c))
+                else:
+                    g = marked_grid(lambda c: bus_top_frame(source, text, c))
+                    if dest and (rows := small_text_preview(dest)["rows"]) and rows[0]:
+                        tw = len(rows[0])
+                        overflow = tw - 64
+                        step = max(1, math.ceil(overflow / 60)) if overflow > 0 else 1
+                        g["dest"] = {"rows": rows, "pause": TITLE_PAUSE_MS, "ms": TITLE_MS, "step": step}
+                return self.reply(200, g)
             icon, text = SCREENS[name]()
             g = marked_grid(lambda c: compose(icon, text, c))
             if name == "calendar" and cache.get("title"):

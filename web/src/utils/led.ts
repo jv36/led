@@ -15,6 +15,8 @@ export interface Grid {
   rows: Array<Array<string>>
   // the calendar's second page, the event title, timed as in server.py's two_pages
   title?: { rows: Array<Array<string>>; hold: number; still: number; pause: number; ms: number }
+  // the bus screen's scrolling destination, drawn under the line + wait row
+  dest?: { rows: Array<Array<string>>; pause: number; ms: number; step?: number }
 }
 
 export interface PanelState {
@@ -90,11 +92,12 @@ function dim(hex: string, k: number) {
 
 export function frame(s: PanelState, t: number, still = false): Pixels {
   const px: Pixels = Array.from({ length: H }, () => Array<string | null>(W).fill(null))
-  const stamp = (g: Grid | undefined, x0: number, color: string) =>
+  const stamp = (g: Grid | undefined, x0: number, color: string, y0 = 0) =>
     g?.rows.forEach((r, y) =>
       r.forEach((c, x) => {
         const xx = x0 + x
-        if (c && xx >= 0 && xx < W && y < H) px[y]![xx] = c === '1' ? color : `#${c}`
+        const yy = y0 + y
+        if (c && xx >= 0 && xx < W && yy >= 0 && yy < H) px[yy]![xx] = c === '1' ? color : `#${c}`
       }),
     )
   const center = (w: number) => Math.floor((W - w) / 2)
@@ -125,6 +128,30 @@ export function frame(s: PanelState, t: number, still = false): Pixels {
     const bucket = Math.floor(Date.now() / step)
     const color = { weather: s.weatherColor, calendar: s.calendarColor, npm: s.npmColor, bus: s.busColor }[s.feature]
     const g = load(`${s.feature}:${bucket}`, `/api/preview/${s.feature}`)
+    if (s.feature === 'bus' && g?.dest) {
+      stamp(g, 0, color)
+      const d = g.dest
+      const dw = d.rows[0]?.length ?? 0
+      const overflow = dw - W
+      if (overflow <= 0) stamp({ w: dw, rows: d.rows }, Math.floor((W - dw) / 2), color, 8)
+      else if (still) stamp({ w: dw, rows: d.rows }, 0, color, 8)
+      else {
+        const step = d.step ?? 1
+        const positions: Array<number> = []
+        for (let x = 0; x <= overflow; x += step) positions.push(x)
+        if (positions[positions.length - 1] !== overflow) positions.push(overflow)
+        const move = d.ms * step
+        const cycle = Math.max(1, 2 * d.pause + (positions.length - 2) * move)
+        const p = t % cycle
+        let i = 0
+        if (p >= d.pause) {
+          const q = p - d.pause
+          i = q < (positions.length - 2) * move ? 1 + Math.floor(q / move) : positions.length - 1
+        }
+        stamp({ w: dw, rows: d.rows }, -(positions[i] ?? overflow), color, 8)
+      }
+      return px
+    }
     const title = g?.title
     if (!title || still) {
       stamp(g, 0, color)

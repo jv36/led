@@ -2,6 +2,7 @@
 import json
 import math
 import re
+import time
 import urllib.request
 from datetime import date, datetime, timedelta
 from urllib.parse import quote
@@ -62,7 +63,7 @@ def npm_text(n):
 
 
 def fetch_bus_etas(stop_id, source="unir"):
-    """Next buses at one stop as [{"line", "eta_seconds"}], live from UNIR or STCP."""
+    """Next buses at one stop as [{"line", "eta_seconds", ...}], with destination or UNIR pattern."""
     sid = quote(str(stop_id), safe="")
     if source == "stcp":
         url = f"https://stcp.pt/api/stops/{sid}/realtime"
@@ -74,7 +75,13 @@ def fetch_bus_etas(stop_id, source="unir"):
             if not line or a.get("arrival_minutes") is None:
                 continue
             try:
-                buses.append({"line": line, "eta_seconds": max(0.0, float(a["arrival_minutes"]) * 60)})
+                buses.append(
+                    {
+                        "line": line,
+                        "eta_seconds": max(0.0, float(a["arrival_minutes"]) * 60),
+                        "destination": str(a.get("trip_headsign") or "").strip(),
+                    }
+                )
             except (TypeError, ValueError):
                 continue
         return buses
@@ -90,7 +97,7 @@ def fetch_bus_etas(stop_id, source="unir"):
         except (TypeError, ValueError):
             continue
         if line:
-            buses.append({"line": line, "eta_seconds": seconds})
+            buses.append({"line": line, "eta_seconds": seconds, "pattern": bus_pattern(row.get("trip_id"))})
     return buses
 
 
@@ -100,6 +107,32 @@ def bus_line(trip_id):
         return str(trip_id).split("]")[-1].split(":")[1]
     except IndexError:
         return None
+
+
+def bus_pattern(trip_id):
+    """The GO Hub pattern id in a trip id: "[6SZUY][KJTOU]A-U:6305:0:1:1350" -> "[KJTOU]rt:6305:0:1"."""
+    m = re.match(r"^\[[^\]]+\]\[([^\]]+)\][^:]*:([^:]+):([^:]+):([^:]+):", str(trip_id))
+    return f"[{m[1]}]rt:{m[2]}:{m[3]}:{m[4]}" if m else None
+
+
+_bus_headsigns = {}  # pattern id -> (fetched at, headsign); schedules change slowly
+
+
+def fetch_bus_headsign(pattern_id):
+    """The headsign published for a GO Hub pattern, cached for six hours."""
+    pattern_id = str(pattern_id)
+    at, headsign = _bus_headsigns.get(pattern_id, (0, ""))
+    if headsign and time.time() - at < 6 * 3600:
+        return headsign
+    url = f"https://go.tmlmobilidade.pt/hub/api/v1/53JAZ/network/patterns/{quote(pattern_id, safe='')}"
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "pi-led"}), timeout=15) as r:
+        versions = json.load(r).get("data") or []
+    today = int(datetime.now().strftime("%Y%m%d"))
+    current = next((p for p in versions if today in (p.get("valid_on") or [])), versions[0] if versions else None)
+    headsign = str((current or {}).get("headsign") or "").strip()
+    if headsign:
+        _bus_headsigns[pattern_id] = (time.time(), headsign)
+    return headsign
 
 
 def bus_text(seconds):
@@ -216,6 +249,8 @@ if __name__ == "__main__":
     assert NPM_NAME.match("@kubb/core") and NPM_NAME.match("react") and not NPM_NAME.match("React") and not NPM_NAME.match("../x")
     assert bus_line("[6SZUY][KJTOU]A-U:5002:0:1:1310") == "5002"
     assert bus_line("[FR6KW][1H6XC]4:7324:0:1:1330") == "7324" and bus_line("bad") is None
+    assert bus_pattern("[6SZUY][KJTOU]A-U:6305:0:1:1350") == "[KJTOU]rt:6305:0:1"
+    assert bus_pattern("[FR6KW][1H6XC]4:7324:0:1:1330") == "[1H6XC]rt:7324:0:1" and bus_pattern("bad") is None
     assert bus_text(-10) == "now" and bus_text(45) == "now" and bus_text(46) == "1m" and bus_text(59) == "1m"
     assert bus_text(60) == "1m" and bus_text(61) == "2m" and bus_text(59 * 60) == "59m" and bus_text(99 * 60) == "99m"
     assert bus_text(100 * 60) == "1h" and bus_text(23 * 3600) == "23h"
