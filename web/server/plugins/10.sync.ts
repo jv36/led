@@ -6,6 +6,7 @@ import {
   getBusStops,
   getNight,
   getNpm,
+  getPlanes,
   getSavedPanel,
   getScreen,
   getWeather,
@@ -19,10 +20,11 @@ import {
 // screen back. Retry until it works: the Python service restarts with this server on every
 // deploy, and after a power cut the network can take minutes to come back (the stars need GitHub).
 async function sync() {
-  const [stars, panel, weather, calendar, night, screen, npm, busStops] = await Promise.all([
+  const [stars, panel, weather, planes, calendar, night, screen, npm, busStops] = await Promise.all([
     getSavedStars(),
     getSavedPanel(),
     getWeather(),
+    getPlanes(),
     getActiveCalendar(),
     getNight(),
     getScreen(),
@@ -33,6 +35,7 @@ async function sync() {
   const config: Record<string, unknown> = Object.fromEntries(
     Object.entries({
       weather,
+      planes: planes.lat === null ? undefined : planes,
       calendar: calendar && { url: calendar.url },
       night,
       npm: npm.package && { package: npm.package, period: npm.period },

@@ -163,6 +163,50 @@ def bus_text(seconds):
     return f"{minutes // 60}h"
 
 
+def distance_km(lat1, lon1, lat2, lon2):
+    """Great-circle distance in kilometres."""
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = math.radians(lat2 - lat1), math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * 6371.0088 * math.asin(math.sqrt(a))
+
+
+def closest_plane(aircraft, lat, lon):
+    """The nearest fresh aircraft with a position, or None."""
+    best = None
+    for a in aircraft:
+        try:
+            alat, alon = float(a["lat"]), float(a["lon"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        try:
+            if a.get("seen_pos") is not None and float(a["seen_pos"]) > 60:
+                continue
+        except (TypeError, ValueError):
+            pass
+        if str(a.get("alt_baro", "")).lower() == "ground":
+            continue
+        distance = distance_km(lat, lon, alat, alon)
+        if best is None or distance < best["distance_km"]:
+            best = {
+                "distance_km": distance,
+                "callsign": str(a.get("flight") or a.get("r") or a.get("hex") or "").strip(),
+                "type": str(a.get("t") or "").strip(),
+                "registration": str(a.get("r") or "").strip(),
+                "altitude": a.get("alt_baro", a.get("alt_geom")),
+                "speed": a.get("gs") if isinstance(a.get("gs"), (int, float)) else None,
+            }
+    return best
+
+
+def fetch_planes(lat, lon, radius_km):
+    """Live aircraft around a point from adsb.lol (free, ODbL; 500 requests/day without a key)."""
+    radius_nm = max(1, min(250, math.ceil(float(radius_km) / 1.852)))
+    url = f"https://api.adsb.lol/v2/point/{float(lat):.6f}/{float(lon):.6f}/{radius_nm}"
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "pi-led"}), timeout=20) as r:
+        return json.load(r).get("ac") or []
+
+
 def fetch_ics(url):
     # webcal:// is how calendar apps hand out these links, and it is plain https
     url = re.sub(r"^webcal://", "https://", url.strip())
@@ -272,6 +316,16 @@ if __name__ == "__main__":
     assert bus_text(-10) == "agora" and bus_text(30) == "agora" and bus_text(31) == "1m" and bus_text(59) == "1m"
     assert bus_text(60) == "1m" and bus_text(61) == "2m" and bus_text(59 * 60) == "59m" and bus_text(99 * 60) == "99m"
     assert bus_text(100 * 60) == "1h" and bus_text(23 * 3600) == "23h"
+    assert abs(distance_km(0, 0, 0, 1) - 111.195) < 0.01
+    assert closest_plane([], 41.0, -8.6) is None
+    assert closest_plane([{"lat": 41.0, "lon": -8.6, "flight": "OLD", "seen_pos": 999}], 41.0, -8.6) is None
+    assert closest_plane([{"lat": 41.0, "lon": -8.6, "flight": "PARKED", "alt_baro": "ground"}], 41.0, -8.6) is None
+    near = closest_plane(
+        [{"lat": 41.01, "lon": -8.6, "flight": "FAR ", "t": "A320", "alt_baro": 10000}, {"lat": 41.0, "lon": -8.6, "flight": "TAP123", "t": "A21N", "alt_baro": 20000}],
+        41.0,
+        -8.6,
+    )
+    assert near["callsign"] == "TAP123" and near["type"] == "A21N" and near["distance_km"] == 0
     assert calendar_text(None, now) == "free"
     assert calendar_text((now + timedelta(minutes=11, seconds=30), now, ""), now) == "in 12m"
     assert calendar_text((now - timedelta(minutes=5), now, ""), now) == "now"

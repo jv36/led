@@ -13,6 +13,13 @@ export interface WeatherSettings {
   lat: number | null
   lon: number | null
 }
+export interface PlanesSettings {
+  name: string | null
+  lat: number | null
+  lon: number | null
+  radius: number
+}
+export const DEFAULT_PLANES: PlanesSettings = { name: null, lat: null, lon: null, radius: 20 }
 export interface CalendarEntry {
   id: string
   name: string
@@ -49,7 +56,7 @@ export interface BusStop {
   // empty means every line serving the stop
   lines: Array<string>
 }
-export const FEATURES = ['text', 'stars', 'npm', 'clock', 'weather', 'calendar', 'bus', 'busy'] as const
+export const FEATURES = ['text', 'stars', 'npm', 'clock', 'weather', 'planes', 'calendar', 'bus', 'busy'] as const
 // what the control page last put on the panel, with every screen's settings
 export interface ScreenSettings {
   feature: (typeof FEATURES)[number]
@@ -62,6 +69,7 @@ export interface ScreenSettings {
   h24: boolean
   blink: boolean
   weatherColor: string
+  planesColor: string
   calendarColor: string
   npmColor: string
   busColor: string
@@ -74,6 +82,7 @@ export const HM_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/
 const store = () => useStorage('settings')
 export const getSavedPanel = () => store().getItem<PanelSettings>('panel')
 export const getWeather = () => store().getItem<WeatherSettings>('weather')
+export const getPlanes = async () => ({ ...DEFAULT_PLANES, ...(await store().getItem<PlanesSettings>('planes')) })
 export const getNight = () => store().getItem<NightSettings>('night')
 export const getPresets = async () => (await store().getItem<Array<string>>('presets')) ?? DEFAULT_PRESETS
 export const getScreen = () => store().getItem<ScreenSettings>('screen')
@@ -108,6 +117,7 @@ export async function saveCalendars(list: Array<CalendarEntry>, activeId: string
 
 export function pushConfig(config: {
   weather?: WeatherSettings
+  planes?: PlanesSettings
   calendar?: { url: string | null }
   night?: NightSettings
   busy?: BusySettings & { urls: Array<string> }
@@ -131,6 +141,7 @@ export function restoreScreen(s: ScreenSettings) {
   if (s.feature === 'text') return post('command/send_text', { text: s.text || ' ', color: hex(s.color), animation: s.animation, speed: s.speed })
   if (s.feature === 'clock') return post('clock', { color: hex(s.clockColor), h24: s.h24, blink: s.blink })
   if (s.feature === 'weather') return post('weather', { color: hex(s.weatherColor) })
+  if (s.feature === 'planes') return post('planes', { color: hex(s.planesColor) })
   if (s.feature === 'calendar') return post('calendar', { color: hex(s.calendarColor) })
   if (s.feature === 'busy') return post('busy', {})
   if (s.feature === 'npm') return post('npm', { color: hex(s.npmColor) })

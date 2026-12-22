@@ -23,6 +23,7 @@ interface Health {
   brightness: number
   power: boolean
   weather: { name: string | null; lat: number | null; color: string }
+  planes?: { name: string | null; lat: number | null; lon: number | null; radius: number; color: string }
   calendar: { set: boolean; color: string }
   npm: { package: string | null; period: string; color: string }
   bus?: { stops: Array<BusStop>; color: string }
@@ -42,6 +43,7 @@ const state = reactive<PanelState>({
   blink: true,
   starsColor: '#ffd700',
   weatherColor: '#ffffff',
+  planesColor: '#ffffff',
   calendarColor: '#f0b049',
   npmColor: '#cb3837',
   busColor: '#7dd3fc',
@@ -62,11 +64,14 @@ const features: Array<{ id: Feature; label: string }> = [
   { id: 'npm', label: 'npm' },
   { id: 'clock', label: 'clock' },
   { id: 'weather', label: 'weather' },
+  { id: 'planes', label: 'planes' },
   { id: 'calendar', label: 'calendar' },
   { id: 'bus', label: 'bus' },
   { id: 'busy', label: 'busy light' },
 ]
 const weatherName = ref<string | null>(null)
+const planesName = ref<string | null>(null)
+const planesRadius = ref(20)
 const calendars = ref<Array<{ id: string; name: string; host: string | null }>>([])
 const activeCalendar = ref<string | null>(null)
 const presets = ref<Array<string>>([])
@@ -200,16 +205,18 @@ async function send() {
     } else if (state.feature === 'busy') {
       await post('busy', {})
     } else {
-      const color = { weather: state.weatherColor, calendar: state.calendarColor, npm: state.npmColor, bus: state.busColor }[state.feature]
+      const color = { weather: state.weatherColor, planes: state.planesColor, calendar: state.calendarColor, npm: state.npmColor, bus: state.busColor }[
+        state.feature
+      ]
       await post(state.feature, { color: color.slice(1) })
     }
     mode.value = modeOf[state.feature]
     lastError.value = ''
     // what's on the panel now, so a restart or redeploy puts it back
-    const { feature, text, color, animation, speed, starsColor, clockColor, h24, blink, weatherColor, calendarColor, npmColor, busColor } = state
+    const { feature, text, color, animation, speed, starsColor, clockColor, h24, blink, weatherColor, planesColor, calendarColor, npmColor, busColor } = state
     $fetch('/api/settings/screen', {
       method: 'PUT',
-      body: { feature, text, color, animation, speed, starsColor, clockColor, h24, blink, weatherColor, calendarColor, npmColor, busColor },
+      body: { feature, text, color, animation, speed, starsColor, clockColor, h24, blink, weatherColor, planesColor, calendarColor, npmColor, busColor },
     }).catch(() => {})
     sent.value = true
     setTimeout(() => (sent.value = false), 1200)
@@ -256,6 +263,7 @@ watch(
     state.h24,
     state.blink,
     state.weatherColor,
+    state.planesColor,
     state.calendarColor,
     state.npmColor,
     state.busColor,
@@ -327,6 +335,8 @@ async function refresh(first = false) {
     }
     state.stars = h.stars
     weatherName.value = h.weather.lat === null ? null : h.weather.name
+    planesName.value = h.planes?.lat ? h.planes.name : null
+    planesRadius.value = h.planes?.radius ?? 20
     if (first) {
       // the Python service doesn't know the text settings, so they come from the saved screen
       const saved = await $fetch<SavedSettings>('/api/settings').catch(() => null)
@@ -348,6 +358,7 @@ async function refresh(first = false) {
         blink: h.clock.blink,
         starsColor: `#${h.stars_color}`,
         weatherColor: `#${h.weather.color}`,
+        planesColor: `#${h.planes?.color ?? 'ffffff'}`,
         calendarColor: `#${h.calendar.color}`,
         npmColor: `#${h.npm.color}`,
         busColor: `#${h.bus?.color ?? '7dd3fc'}`,
@@ -540,6 +551,19 @@ onBeforeUnmount(() => {
           </UFormField>
           <UFormField label="color">
             <ColorPicker v-model="state.weatherColor" />
+          </UFormField>
+        </div>
+
+        <div v-else-if="state.feature === 'planes'" key="planes" class="grid gap-x-6 gap-y-4 p-4 sm:grid-cols-2">
+          <UFormField label="location" class="sm:col-span-2" help="the closest aircraft from adsb.lol, checked every 3 minutes">
+            <NuxtLink to="/settings#planes" class="flex items-center gap-2 text-highlighted underline-offset-2 hover:underline">
+              <UIcon name="i-iconoir-map-pin" class="size-4 text-muted" />{{ planesName ?? 'no place set' }} · {{ planesRadius }} km<span class="text-muted"
+                >· change in settings</span
+              >
+            </NuxtLink>
+          </UFormField>
+          <UFormField label="color">
+            <ColorPicker v-model="state.planesColor" />
           </UFormField>
         </div>
 

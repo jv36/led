@@ -6,6 +6,7 @@ import { UButton, UColorModeButton, UFormField, UIcon, UInput, USelect, USwitch 
 interface Settings {
   repo: string | null
   weather: { name: string | null; lat: number | null; lon: number | null }
+  planes: { name: string | null; lat: number | null; lon: number | null; radius: number }
   calendars: Array<CalendarItem>
   activeCalendar: string | null
   night: { enabled: boolean; off: string; on: string }
@@ -46,12 +47,16 @@ interface Place {
   lat: number
   lon: number
 }
-type Section = 'github' | 'npm' | 'weather' | 'calendar' | 'bus' | 'busy' | 'night' | 'presets'
+type Section = 'github' | 'npm' | 'weather' | 'planes' | 'calendar' | 'bus' | 'busy' | 'night' | 'presets'
 
 const toast = useToast()
 const loaded = ref(false)
 const repo = ref('')
 const weather = ref<Settings['weather']>({ name: null, lat: null, lon: null })
+const planes = ref<Settings['planes']>({ name: null, lat: null, lon: null, radius: 20 })
+const planeQuery = ref('')
+const planePlaces = ref<Array<Place>>([])
+const planeSearching = ref(false)
 const calendars = ref<Array<CalendarItem>>([])
 const activeCalendar = ref<string | null>(null)
 const calendarName = ref('')
@@ -70,6 +75,7 @@ const saved = reactive<Record<Section, boolean>>({
   github: false,
   npm: false,
   weather: false,
+  planes: false,
   calendar: false,
   bus: false,
   busy: false,
@@ -124,6 +130,16 @@ watch(query, (q) => {
     searching.value = false
   }, 350)
 })
+let planeTimer: ReturnType<typeof setTimeout> | undefined
+watch(planeQuery, (q) => {
+  clearTimeout(planeTimer)
+  if (q.trim().length < 2) return (planePlaces.value = [])
+  planeTimer = setTimeout(async () => {
+    planeSearching.value = true
+    planePlaces.value = await $fetch<Array<Place>>('/api/geocode', { query: { q } }).catch(() => [])
+    planeSearching.value = false
+  }, 350)
+})
 let busTimer: ReturnType<typeof setTimeout> | undefined
 watch(busQuery, (q) => {
   clearTimeout(busTimer)
@@ -176,6 +192,21 @@ function clearPlace() {
   weather.value = { name: null, lat: null, lon: null }
   save('weather', () => put('weather', { lat: null }))
 }
+function savePlanes() {
+  save('planes', async () => {
+    planes.value = (await put('planes', { ...planes.value })) as Settings['planes']
+  })
+}
+function pickPlanePlace(p: Place) {
+  planes.value = { ...planes.value, ...p }
+  planeQuery.value = ''
+  planePlaces.value = []
+  savePlanes()
+}
+function clearPlanePlace() {
+  planes.value = { ...planes.value, name: null, lat: null, lon: null }
+  savePlanes()
+}
 
 // add, remove, select or type. The server answers with the list (names and hosts only)
 function changeCalendars(body: object) {
@@ -214,6 +245,7 @@ onMounted(async () => {
     const s = await $fetch<Settings>('/api/settings')
     repo.value = s.repo ?? 'kubb-labs/kubb'
     weather.value = s.weather
+    planes.value = s.planes ?? { name: null, lat: null, lon: null, radius: 20 }
     calendars.value = s.calendars
     activeCalendar.value = s.activeCalendar
     Object.assign(night, s.night)
@@ -227,6 +259,7 @@ onMounted(async () => {
 })
 onBeforeUnmount(() => {
   clearTimeout(searchTimer)
+  clearTimeout(planeTimer)
   clearTimeout(busTimer)
 })
 </script>
@@ -331,7 +364,47 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
-      <section id="calendar" class="card rise scroll-mt-6" style="--i: 4">
+      <section id="planes" class="card rise scroll-mt-6" style="--i: 4">
+        <div class="flex items-center justify-between border-b border-default px-4 py-3 text-[11px] uppercase tracking-wider text-muted">
+          <span>planes</span><span v-if="saved.planes" class="normal-case tracking-normal text-emerald-500">saved</span>
+        </div>
+        <div class="grid gap-4 p-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="flex items-center gap-2 text-highlighted">
+              <UIcon name="i-iconoir-map-pin" class="size-4 text-muted" />{{ planes.lat === null ? 'no place set' : planes.name }}
+            </span>
+            <UButton v-if="planes.lat !== null" color="neutral" variant="ghost" size="xs" icon="i-iconoir-xmark" @click="clearPlanePlace">clear</UButton>
+          </div>
+          <UFormField label="search a place" help="the closest aircraft from adsb.lol, checked every 3 minutes">
+            <UInput
+              v-model="planeQuery"
+              icon="i-iconoir-search"
+              size="lg"
+              class="w-full"
+              placeholder="Porto"
+              :loading="planeSearching"
+              :ui="{ base: 'font-mono' }"
+            />
+          </UFormField>
+          <ul v-if="planePlaces.length" class="grid gap-1" aria-label="Plane places">
+            <li v-for="p in planePlaces" :key="`${p.lat},${p.lon}`">
+              <button
+                type="button"
+                class="flex w-full items-center justify-between gap-3 rounded-md px-3 py-2 text-left ring-1 ring-default transition duration-150 ease-out hover:bg-elevated"
+                @click="pickPlanePlace(p)"
+              >
+                <span class="truncate text-highlighted">{{ p.name }}</span>
+                <span class="shrink-0 text-muted">{{ p.lat.toFixed(2) }}, {{ p.lon.toFixed(2) }}</span>
+              </button>
+            </li>
+          </ul>
+          <UFormField label="radius (km)" help="how far around the place to look (1–400 km)">
+            <UInput v-model.number="planes.radius" type="number" min="1" max="400" size="lg" class="w-full" :ui="{ base: 'font-mono' }" @change="savePlanes" />
+          </UFormField>
+        </div>
+      </section>
+
+      <section id="calendar" class="card rise scroll-mt-6" style="--i: 5">
         <div class="flex items-center justify-between border-b border-default px-4 py-3 text-[11px] uppercase tracking-wider text-muted">
           <span>calendar</span><span v-if="saved.calendar" class="normal-case tracking-normal text-emerald-500">saved</span>
         </div>

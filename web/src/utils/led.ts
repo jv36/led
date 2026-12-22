@@ -5,7 +5,7 @@ export const H = 16
 // below 50 the panel looks no dimmer (checked on the real panel), so 50 is the floor
 export const MIN_BRIGHTNESS = 50
 
-export type Feature = 'text' | 'stars' | 'npm' | 'clock' | 'weather' | 'calendar' | 'bus' | 'busy'
+export type Feature = 'text' | 'stars' | 'npm' | 'clock' | 'weather' | 'planes' | 'calendar' | 'bus' | 'busy'
 export type BusyState = 'free' | 'soon' | 'busy'
 export type Pixels = Array<Array<string | null>>
 
@@ -31,6 +31,7 @@ export interface PanelState {
   blink: boolean
   starsColor: string
   weatherColor: string
+  planesColor: string
   calendarColor: string
   npmColor: string
   busColor: string
@@ -46,6 +47,7 @@ export const modeOf: Record<Feature, string> = {
   npm: 'npm',
   clock: 'clock',
   weather: 'weather',
+  planes: 'planes',
   calendar: 'calendar',
   bus: 'bus',
   busy: 'busy',
@@ -75,7 +77,7 @@ function load(key: string, url: string): Grid | undefined {
 const textGrid = (text: string) => load(`t:${text}`, `/api/preview?text=${encodeURIComponent(text)}`)
 export const forgetStars = () => [...cache.keys()].filter((k) => k.startsWith('s:')).forEach((k) => cache.delete(k))
 // after a settings change (new location, calendar or package), so the preview refetches now
-export const forgetScreens = () => [...cache.keys()].filter((k) => /^(weather|calendar|npm|bus):/.test(k)).forEach((k) => cache.delete(k))
+export const forgetScreens = () => [...cache.keys()].filter((k) => /^(weather|planes|calendar|npm|bus):/.test(k)).forEach((k) => cache.delete(k))
 
 // Real pixel width of a text as the panel draws it (emoji are 16px, most glyphs 8px).
 export async function measure(text: string) {
@@ -122,11 +124,11 @@ export function frame(s: PanelState, t: number, still = false): Pixels {
     stamp(load(`s:${s.stars}`, '/api/preview/stars'), 0, s.starsColor)
   } else if (s.feature === 'busy') {
     return glowFrame(s.busyState, still ? 0 : t)
-  } else if (s.feature === 'weather' || s.feature === 'calendar' || s.feature === 'npm' || s.feature === 'bus') {
+  } else if (s.feature === 'weather' || s.feature === 'planes' || s.feature === 'calendar' || s.feature === 'npm' || s.feature === 'bus') {
     // drawn by the Pi from live data, so fetched again each minute (bus every 15 seconds)
     const step = s.feature === 'bus' ? 15_000 : 60_000
     const bucket = Math.floor(Date.now() / step)
-    const color = { weather: s.weatherColor, calendar: s.calendarColor, npm: s.npmColor, bus: s.busColor }[s.feature]
+    const color = { weather: s.weatherColor, planes: s.planesColor, calendar: s.calendarColor, npm: s.npmColor, bus: s.busColor }[s.feature]
     const g = load(`${s.feature}:${bucket}`, `/api/preview/${s.feature}`)
     if (s.feature === 'bus' && g?.dest) {
       stamp(g, 0, color)

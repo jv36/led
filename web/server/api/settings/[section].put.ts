@@ -10,10 +10,12 @@ import {
   getBusy,
   getCalendars,
   getNpm,
+  getPlanes,
   HM_PATTERN,
   NPM_PATTERN,
   NPM_PERIODS,
   type NpmSettings,
+  type PlanesSettings,
   pushConfig,
   saveCalendars,
   type ScreenSettings,
@@ -33,6 +35,28 @@ export default defineEventHandler(async (event) => {
     await pushConfig({ weather })
     await useStorage('settings').setItem('weather', weather)
     return weather
+  }
+  if (section === 'planes') {
+    const current = await getPlanes()
+    const radius = body.radius === undefined ? current.radius : Math.round(Number(body.radius))
+    if (!Number.isFinite(radius) || radius < 1 || radius > 400) throw bad('radius must be between 1 and 400 km')
+    const lat = body.lat === null || body.lat === undefined ? null : Number(body.lat)
+    const lon = body.lon === null || body.lon === undefined ? null : Number(body.lon)
+    if (lat !== null && (lon === null || !(Math.abs(lat) <= 90 && Math.abs(lon) <= 180))) throw bad('lat/lon out of range')
+    const planes: PlanesSettings = {
+      name:
+        lat === null
+          ? null
+          : String(body.name ?? '')
+              .trim()
+              .slice(0, 80),
+      lat,
+      lon: lat === null ? null : lon,
+      radius,
+    }
+    await pushConfig({ planes })
+    await useStorage('settings').setItem('planes', planes)
+    return planes
   }
   if (section === 'calendars') {
     // {add: {name, url, type}}, {remove: id}, {select: id} or {type: {id, type}}. Links never go back to the page
@@ -166,6 +190,7 @@ export default defineEventHandler(async (event) => {
       h24: s.h24 !== false,
       blink: s.blink !== false,
       weatherColor: color(s.weatherColor, '#ffffff'),
+      planesColor: color(s.planesColor, '#ffffff'),
       calendarColor: color(s.calendarColor, '#f0b049'),
       npmColor: color(s.npmColor, '#cb3837'),
       busColor: color(s.busColor, '#7dd3fc'),

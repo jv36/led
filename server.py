@@ -9,11 +9,12 @@ POST /weather         {"color"?}: show the temperature and an icon, redrawn ever
 POST /calendar        {"color"?}: show the next event ("in 12m", "14:30", "free"), redrawn every minute
 POST /npm             {"color"?}: show an npm package's downloads, checked every hour
 POST /bus             {"color"?}: show the next real-time bus (line and wait), checked every 15 seconds
+POST /planes          {"color"?}: show the closest aircraft from adsb.lol, checked every 3 minutes
 POST /config          {"weather"?: {name, lat, lon}, "calendar"?: {url}, "night"?: {enabled, off, on},
                        "busy"?: {urls, auto, soon}, "npm"?: {package, period},
-                       "bus"?: {stops: [{id, source, lines}]}}
+                       "bus"?: {stops: [{id, source, lines}]}, "planes"?: {name, lat, lon, radius}}
 POST /busy            {"force"?}: show the busy light (green free, orange soon, red in a meeting)
-GET  /preview/weather, /preview/calendar, /preview/npm, /preview/bus   the exact frames, same shape as /preview/stars. The
+GET  /preview/weather, /preview/calendar, /preview/npm, /preview/bus, /preview/planes   the exact frames, same shape as /preview/stars. The
                       calendar adds "title": the second page's text pixels and its timing
 GET  /preview?text=…  the pixels send_text would draw: {"w", "rows"}, "1" = text color, "rrggbb" = emoji, "" = off
 GET  /preview/stars   the exact stars frame, same shape
@@ -81,13 +82,16 @@ def emoji(char, size):
     return get_emoji_image(char, size=size)
 
 
-def paint(img, rows, x0, color):
+def paint(img, rows, x0, color, y0=0):
     """Draw preview rows into img at x0: "1" pixels take color, others keep their own."""
     px, rgb = img.load(), tuple(bytes.fromhex(color))
     for y, row in enumerate(rows):
+        yy = y0 + y
+        if not 0 <= yy < img.height:
+            continue
         for i, c in enumerate(row):
             if c and 0 <= x0 + i < img.width:
-                px[x0 + i, y] = rgb if c == "1" else tuple(bytes.fromhex(c))
+                px[x0 + i, yy] = rgb if c == "1" else tuple(bytes.fromhex(c))
 
 
 ble_lock = threading.Lock()  # the panel takes one BLE connection at a time
@@ -326,10 +330,14 @@ config = {
     "npm": {"package": None, "period": "last-week", "color": "cb3837"},
     # stops are {"id": stop id, "source": "unir" or "stcp", "lines": [] for all lines or line numbers}
     "bus": {"stops": [], "color": "7dd3fc"},
+    # radius in km; aircraft come from adsb.lol and the closest is shown
+    "planes": {"name": None, "lat": None, "lon": None, "radius": 20, "color": "ffffff"},
 }
 bus_cache = {}  # (source, stop id) -> (fetched at, ETAs)
 BUS_TTL = 15  # GO Hub's ETA cache is 3 s; 15 s keeps the panel current without hammering it
 BUS_GRACE = 15  # seconds a just-passed bus may still count as "agora" before the next one takes over
+PLANES_TTL = 180  # adsb.lol allows 500 requests/day per IP without a key: 3 min stays at 480/day
+planes_state = {"key": None, "at": 0, "ac": []}
 ics_cache = {}  # url -> (fetched at, ics bytes), shared by the calendar screen and the busy light
 busy = {"state": "free", "at": None, "auto_from": None}  # auto_from: the screen to go back to
 cache = {"weather": None, "weather_at": 0}
@@ -482,7 +490,7 @@ def bus_logo(source):
     return logo.resize((width, height), resample)
 
 
-def bus_message_frame(text, color):
+def message_frame(text, color):
     # status messages like "no stop" or "sem autocarros": 16px when it fits, else an 8px row centered
     rows = text_preview(text)["rows"]
     if len(rows[0]) <= 64:
@@ -496,6 +504,59 @@ def bus_message_frame(text, color):
         strip = Image.new("RGB", (tw, 8))
         paint(strip, rows, 0, color)
         img.paste(strip, ((64 - tw) // 2, 4))
+    return img
+
+
+def planes_data():
+    p = config["planes"]
+    if p["lat"] is None:
+        return []
+    key = (p["lat"], p["lon"], p["radius"])
+    now = time.time()
+    if planes_state["key"] == key and now - planes_state["at"] <= PLANES_TTL:
+        return planes_state["ac"]
+    try:
+        ac = features.fetch_planes(p["lat"], p["lon"], p["radius"])
+        planes_state.update(key=key, at=now, ac=ac)
+    except Exception as e:
+        print(f"planes fetch failed: {e}", flush=True)
+        if planes_state["key"] != key:
+            return []
+    return planes_state["ac"]
+
+
+def planes_screen():
+    p = config["planes"]
+    if p["lat"] is None:
+        return None, "sem local"
+    plane = features.closest_plane(planes_data(), p["lat"], p["lon"])
+    if not plane:
+        return None, "sem aviões"
+    callsign = (plane.get("callsign") or "?")[:8]
+    distance = plane["distance_km"]
+    dist = f"{distance:.1f}km" if distance < 10 else f"{distance:.0f}km"
+    top = f"{callsign} {dist}"
+    kind = (plane.get("type") or plane.get("registration") or "?")[:5]
+    altitude = plane.get("altitude")
+    if isinstance(altitude, (int, float)):
+        alt = f"{round(altitude)}ft"
+    elif altitude == "ground":
+        alt = "ground"
+    elif plane.get("speed") is not None:
+        alt = f"{round(plane['speed'])}kt"
+    else:
+        alt = "--"
+    bottom = f"{kind} {alt}"
+    return top, bottom
+
+
+def plane_frame(top, bottom, color):
+    img = Image.new("RGB", (64, 16))
+    for text, y in ((top, 0), (bottom, 8)):
+        rows = small_text_preview(text)["rows"]
+        tw = len(rows[0]) if rows else 0
+        if tw:
+            paint(img, rows, (64 - tw) // 2, color, y)
     return img
 
 
@@ -598,7 +659,7 @@ def two_pages(first, title, color):
     return buf.getvalue().hex()
 
 
-SCREENS = {"weather": weather_screen, "calendar": calendar_screen, "npm": npm_screen, "bus": bus_screen}
+SCREENS = {"weather": weather_screen, "calendar": calendar_screen, "npm": npm_screen, "bus": bus_screen, "planes": planes_screen}
 
 
 # The busy light: the whole panel glows green (free), orange (a work meeting starts within
@@ -728,7 +789,7 @@ def show_screen(name, force=True, switching=False):
         if not force and drawn.get(name) == (source, text, color, dest):
             return
         if source is None:
-            img = bus_message_frame(text, color)
+            img = message_frame(text, color)
             if switching:
                 wipe(img)
             buf = io.BytesIO()
@@ -742,6 +803,20 @@ def show_screen(name, force=True, switching=False):
             run("send_image_hex", {"hex_string": hex_string, "file_extension": ext})
             screen["img"] = first
         drawn[name] = (source, text, color, dest)
+        return
+    if name == "planes":
+        top, bottom = planes_screen()
+        color = config["planes"]["color"]
+        if not force and drawn.get(name) == (top, bottom, color):
+            return
+        img = message_frame(bottom, color) if top is None else plane_frame(top, bottom, color)
+        if switching:
+            wipe(img)
+        buf = io.BytesIO()
+        img.save(buf, "PNG")
+        run("send_image_hex", {"hex_string": buf.getvalue().hex(), "file_extension": ".png"})
+        screen["img"] = img
+        drawn[name] = (top, bottom, color)
         return
     icon, text = SCREENS[name]()
     color = config[name]["color"]
@@ -848,6 +923,17 @@ def apply_config(body):
         if n["period"] not in features.NPM_PERIODS:
             raise ValueError(f"npm period must be one of {', '.join(features.NPM_PERIODS)}")
         config["npm"].update(package=n["package"], period=n["period"])
+    if "planes" in body:
+        p = {**config["planes"], **(body["planes"] or {})}
+        lat, lon = p.get("lat"), p.get("lon")
+        if lat is not None and not (-90 <= float(lat) <= 90 and -180 <= float(lon) <= 180):
+            raise ValueError("planes lat/lon out of range")
+        radius = int(round(float(p.get("radius", config["planes"]["radius"]))))
+        if not 1 <= radius <= 400:
+            raise ValueError("planes radius must be between 1 and 400 km")
+        config["planes"].update(name=p.get("name"), lat=None if lat is None else float(lat), lon=None if lon is None else float(lon), radius=radius)
+        if planes_state["key"] != (config["planes"]["lat"], config["planes"]["lon"], radius):
+            planes_state.update(key=None, at=0, ac=[])
     if "bus" in body:
         stops = []
         for s in (body["bus"] or {}).get("stops") or []:
@@ -945,12 +1031,12 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         if url.path == "/preview":
             return self.reply(200, text_preview(parse_qs(url.query).get("text", [""])[0]))
-        if url.path in ("/preview/weather", "/preview/calendar", "/preview/npm", "/preview/bus"):
+        if url.path in ("/preview/weather", "/preview/calendar", "/preview/npm", "/preview/bus", "/preview/planes"):
             name = url.path.rsplit("/", 1)[1]
             if name == "bus":
                 source, text, dest = bus_screen()
                 if source is None:
-                    g = marked_grid(lambda c: bus_message_frame(text, c))
+                    g = marked_grid(lambda c: message_frame(text, c))
                 else:
                     g = marked_grid(lambda c: bus_top_frame(source, text, c))
                     if dest and (rows := small_text_preview(dest)["rows"]) and rows[0]:
@@ -958,6 +1044,10 @@ class Handler(BaseHTTPRequestHandler):
                         overflow = tw - 64
                         step = max(1, math.ceil(overflow / 60)) if overflow > 0 else 1
                         g["dest"] = {"rows": rows, "pause": TITLE_PAUSE_MS, "ms": TITLE_MS, "step": step}
+                return self.reply(200, g)
+            if name == "planes":
+                top, bottom = planes_screen()
+                g = marked_grid(lambda c: message_frame(bottom, c) if top is None else plane_frame(top, bottom, c))
                 return self.reply(200, g)
             icon, text = SCREENS[name]()
             g = marked_grid(lambda c: compose(icon, text, c))
@@ -1003,7 +1093,7 @@ class Handler(BaseHTTPRequestHandler):
                 # chosen by hand: stays until another screen is picked
                 mode, busy["auto_from"] = "busy", None
                 return self.reply(200, {"ok": True, "mode": mode, **public_config()})
-            if self.path in ("/weather", "/calendar", "/npm", "/bus"):
+            if self.path in ("/weather", "/calendar", "/npm", "/bus", "/planes"):
                 name = self.path[1:]
                 config[name]["color"] = hex_color(body, config[name]["color"])
                 show_screen(name, switching=mode not in (name, None))
