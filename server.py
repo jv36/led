@@ -8,10 +8,12 @@ POST /repo            {"repo": "owner/name", "color"?}: track another repo witho
 POST /weather         {"color"?}: show the temperature and an icon, redrawn every 10 minutes
 POST /calendar        {"color"?}: show the next event ("in 12m", "14:30", "free"), redrawn every minute
 POST /npm             {"color"?}: show an npm package's downloads, checked every hour
+POST /bus             {"color"?}: show the next real-time bus (line and wait), checked every 15 seconds
 POST /config          {"weather"?: {name, lat, lon}, "calendar"?: {url}, "night"?: {enabled, off, on},
-                       "busy"?: {urls, auto, soon}, "npm"?: {package, period}}
+                       "busy"?: {urls, auto, soon}, "npm"?: {package, period},
+                       "bus"?: {stops: [{id, source, lines}]}}
 POST /busy            {"force"?}: show the busy light (green free, orange soon, red in a meeting)
-GET  /preview/weather, /preview/calendar, /preview/npm   the exact frames, same shape as /preview/stars. The
+GET  /preview/weather, /preview/calendar, /preview/npm, /preview/bus   the exact frames, same shape as /preview/stars. The
                       calendar adds "title": the second page's text pixels and its timing
 GET  /preview?text=…  the pixels send_text would draw: {"w", "rows"}, "1" = text color, "rrggbb" = emoji, "" = off
 GET  /preview/stars   the exact stars frame, same shape
@@ -300,7 +302,11 @@ config = {
     "busy": {"urls": [], "auto": False, "soon": 15, "force": False},
     # period is one of features.NPM_PERIODS
     "npm": {"package": None, "period": "last-week", "color": "cb3837"},
+    # stops are {"id": stop id, "source": "unir" or "stcp", "lines": [] for all lines or line numbers}
+    "bus": {"stops": [], "color": "7dd3fc"},
 }
+bus_cache = {}  # (source, stop id) -> (fetched at, ETAs)
+BUS_TTL = 15  # GO Hub's ETA cache is 3 s; 15 s keeps the panel current without hammering it
 ics_cache = {}  # url -> (fetched at, ics bytes), shared by the calendar screen and the busy light
 busy = {"state": "free", "at": None, "auto_from": None}  # auto_from: the screen to go back to
 cache = {"weather": None, "weather_at": 0}
@@ -323,6 +329,9 @@ def compose(icon, text, color, size=10):
     # a small icon left of the text, centered as one group, with the text in the panel's font
     rows = text_preview(text)["rows"]
     img = Image.new("RGB", (64, 16))
+    if icon is None:
+        paint(img, rows, (64 - len(rows[0])) // 2, color)
+        return img
     x = (64 - (size + 2 + len(rows[0]))) // 2
     if (icon_img := emoji(icon, size)) is not None:
         icon_img = icon_img.convert("RGBA")
@@ -390,6 +399,47 @@ def npm_screen():
     return "📦", features.npm_text(cache.get("npm") if cache.get("npm_key") == key else None)
 
 
+def bus_etas(stop_id, source="unir"):
+    key = (source, stop_id)
+    at, rows = bus_cache.get(key, (0, None))
+    if rows is not None and time.time() - at <= BUS_TTL:
+        return rows
+    try:
+        fresh = features.fetch_bus_etas(stop_id, source)
+    except Exception as e:
+        print(f"bus fetch failed for {source} {stop_id}: {e}", flush=True)
+        return rows or []
+    bus_cache[key] = (time.time(), fresh)
+    return fresh
+
+
+def bus_screen():
+    stops = config["bus"]["stops"]
+    if not stops:
+        return None, "no stop"
+    with ThreadPoolExecutor(max_workers=min(8, len(stops))) as pool:
+        fetched = list(pool.map(lambda s: (s, bus_etas(s["id"], s.get("source", "unir"))), stops))
+    best = None
+    for s, rows in fetched:
+        lines = set(s.get("lines") or [])
+        for r in rows:
+            line = r.get("line")
+            if not line or (lines and line not in lines):
+                continue
+            try:
+                eta = float(r.get("eta_seconds"))
+            except (TypeError, ValueError):
+                continue
+            if eta < -45:  # already passed, or the feed stopped updating it
+                continue
+            if best is None or eta < best[0]:
+                best = (eta, line)
+    if best is None:
+        return None, "no bus"
+    eta, line = best
+    return None, f"{line} {features.bus_text(max(0, eta))}"
+
+
 # The calendar's second page, the event title. A title that fits is shown still and
 # centered. A longer one starts left-aligned, scrolls slowly until its end is in view
 # and pauses at both ends, so it can be read. The preview (web/src/utils/led.ts) plays
@@ -429,7 +479,7 @@ def two_pages(first, title, color):
     return buf.getvalue().hex()
 
 
-SCREENS = {"weather": weather_screen, "calendar": calendar_screen, "npm": npm_screen}
+SCREENS = {"weather": weather_screen, "calendar": calendar_screen, "npm": npm_screen, "bus": bus_screen}
 
 
 # The busy light: the whole panel glows green (free), orange (a work meeting starts within
@@ -603,6 +653,17 @@ def tick_loop():
             print(f"tick failed: {e}", flush=True)
 
 
+def bus_loop():
+    # ETAs change every few seconds; redraw only while the bus screen is on
+    while True:
+        time.sleep(BUS_TTL)
+        try:
+            if mode == "bus":
+                show_screen("bus", force=False)
+        except Exception as e:
+            print(f"bus redraw failed: {e}", flush=True)
+
+
 def link_loop():
     # A panel that loses power drops the link and starts again on its power-on screen, where
     # a screen that rarely changes would stay until its next change. So once the panel shows
@@ -647,6 +708,25 @@ def apply_config(body):
         if n["period"] not in features.NPM_PERIODS:
             raise ValueError(f"npm period must be one of {', '.join(features.NPM_PERIODS)}")
         config["npm"].update(package=n["package"], period=n["period"])
+    if "bus" in body:
+        stops = []
+        for s in (body["bus"] or {}).get("stops") or []:
+            sid = str(s.get("id", "")).strip()
+            if not re.fullmatch(r"[\w.-]+", sid):
+                raise ValueError("bus stop id looks wrong")
+            source = str(s.get("source", "unir")).strip()
+            if source not in ("unir", "stcp"):
+                raise ValueError("bus stop source must be unir or stcp")
+            lines = []
+            for line in s.get("lines") or []:
+                line = str(line).strip()
+                if not re.fullmatch(r"[\w-]{1,8}", line):
+                    raise ValueError("bus line looks wrong")
+                if line not in lines:
+                    lines.append(line)
+            stops.append({"id": sid, "source": source, "lines": lines[:50]})
+        config["bus"]["stops"] = stops[:20]
+        bus_cache.clear()
     if "night" in body:
         n = {**config["night"], **(body["night"] or {})}
         if not (features.HM.match(n["off"]) and features.HM.match(n["on"])) or n["off"] == n["on"]:
@@ -725,7 +805,7 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         if url.path == "/preview":
             return self.reply(200, text_preview(parse_qs(url.query).get("text", [""])[0]))
-        if url.path in ("/preview/weather", "/preview/calendar", "/preview/npm"):
+        if url.path in ("/preview/weather", "/preview/calendar", "/preview/npm", "/preview/bus"):
             name = url.path.rsplit("/", 1)[1]
             icon, text = SCREENS[name]()
             g = marked_grid(lambda c: compose(icon, text, c))
@@ -771,7 +851,7 @@ class Handler(BaseHTTPRequestHandler):
                 # chosen by hand: stays until another screen is picked
                 mode, busy["auto_from"] = "busy", None
                 return self.reply(200, {"ok": True, "mode": mode, **public_config()})
-            if self.path in ("/weather", "/calendar", "/npm"):
+            if self.path in ("/weather", "/calendar", "/npm", "/bus"):
                 name = self.path[1:]
                 config[name]["color"] = hex_color(body, config[name]["color"])
                 show_screen(name, switching=mode not in (name, None))
@@ -833,6 +913,7 @@ if __name__ == "__main__":
     signal.signal(signal.SIGTERM, stop)
     threading.Thread(target=stars_loop, daemon=True).start()
     threading.Thread(target=tick_loop, daemon=True).start()
+    threading.Thread(target=bus_loop, daemon=True).start()
     threading.Thread(target=link_loop, daemon=True).start()
     print(f"listening on :{PORT}, panel {ADDRESS}, repo {REPO}", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

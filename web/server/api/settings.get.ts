@@ -4,6 +4,7 @@ import {
   calendarHost,
   calendarType,
   getActiveCalendar,
+  getBusStops,
   getBusy,
   getCalendars,
   getNight,
@@ -15,7 +16,7 @@ import {
 
 // Everything the settings and control pages show. Calendar links are private, so only their hosts are returned.
 export default defineEventHandler(async () => {
-  const [stars, weather, calendars, active, night, presets, screen, busy, npm] = await Promise.all([
+  const [stars, weather, calendars, active, night, presets, screen, busy, npm, busStops] = await Promise.all([
     getSavedStars(),
     getWeather(),
     getCalendars(),
@@ -25,6 +26,7 @@ export default defineEventHandler(async () => {
     getScreen(),
     getBusy(),
     getNpm(),
+    getBusStops(),
   ])
   return {
     repo: stars?.repo ?? null,
@@ -36,5 +38,6 @@ export default defineEventHandler(async () => {
     screen,
     busy,
     npm,
+    bus: { stops: busStops },
   }
 })

@@ -6,6 +6,13 @@ import ColorPicker from '~/components/ColorPicker.vue'
 import LedPanel from '~/components/LedPanel.vue'
 import { forgetScreens, forgetStars, measure, type BusyState, MIN_BRIGHTNESS, modeOf, W, type Feature, type PanelState } from '~/utils/led'
 
+interface BusStop {
+  id: string
+  name: string
+  code?: string
+  source?: 'unir' | 'stcp'
+  lines: Array<string>
+}
 interface Health {
   ok: boolean
   mode: string
@@ -18,6 +25,7 @@ interface Health {
   weather: { name: string | null; lat: number | null; color: string }
   calendar: { set: boolean; color: string }
   npm: { package: string | null; period: string; color: string }
+  bus?: { stops: Array<BusStop>; color: string }
   busy: { calendars: number; auto: boolean; soon: number; force: boolean; state: BusyState; at: string | null }
 }
 
@@ -36,6 +44,7 @@ const state = reactive<PanelState>({
   weatherColor: '#ffffff',
   calendarColor: '#f0b049',
   npmColor: '#cb3837',
+  busColor: '#7dd3fc',
   busyState: 'free',
   brightness: 100,
   power: true,
@@ -54,6 +63,7 @@ const features: Array<{ id: Feature; label: string }> = [
   { id: 'clock', label: 'clock' },
   { id: 'weather', label: 'weather' },
   { id: 'calendar', label: 'calendar' },
+  { id: 'bus', label: 'bus' },
   { id: 'busy', label: 'busy light' },
 ]
 const weatherName = ref<string | null>(null)
@@ -61,6 +71,7 @@ const calendars = ref<Array<{ id: string; name: string; host: string | null }>>(
 const activeCalendar = ref<string | null>(null)
 const presets = ref<Array<string>>([])
 const npm = ref<NpmSettings>({ packages: [], package: null, period: 'last-week' })
+const busStops = ref<Array<BusStop>>([])
 const npmPeriods = [
   { label: 'day', value: 'last-day' },
   { label: 'week', value: 'last-week' },
@@ -125,6 +136,7 @@ interface NpmSettings {
 interface SavedSettings {
   presets: Array<string>
   npm: NpmSettings
+  bus?: { stops: Array<BusStop> }
   calendars: Array<{ id: string; name: string; host: string | null }>
   activeCalendar: string | null
   screen: (Partial<PanelState> & { feature: Feature }) | null
@@ -188,15 +200,16 @@ async function send() {
     } else if (state.feature === 'busy') {
       await post('busy', {})
     } else {
-      await post(state.feature, { color: { weather: state.weatherColor, calendar: state.calendarColor, npm: state.npmColor }[state.feature].slice(1) })
+      const color = { weather: state.weatherColor, calendar: state.calendarColor, npm: state.npmColor, bus: state.busColor }[state.feature]
+      await post(state.feature, { color: color.slice(1) })
     }
     mode.value = modeOf[state.feature]
     lastError.value = ''
     // what's on the panel now, so a restart or redeploy puts it back
-    const { feature, text, color, animation, speed, starsColor, clockColor, h24, blink, weatherColor, calendarColor, npmColor } = state
+    const { feature, text, color, animation, speed, starsColor, clockColor, h24, blink, weatherColor, calendarColor, npmColor, busColor } = state
     $fetch('/api/settings/screen', {
       method: 'PUT',
-      body: { feature, text, color, animation, speed, starsColor, clockColor, h24, blink, weatherColor, calendarColor, npmColor },
+      body: { feature, text, color, animation, speed, starsColor, clockColor, h24, blink, weatherColor, calendarColor, npmColor, busColor },
     }).catch(() => {})
     sent.value = true
     setTimeout(() => (sent.value = false), 1200)
@@ -245,6 +258,7 @@ watch(
     state.weatherColor,
     state.calendarColor,
     state.npmColor,
+    state.busColor,
   ],
   () => schedule(),
 )
@@ -319,6 +333,7 @@ async function refresh(first = false) {
       if (saved) {
         presets.value = saved.presets
         npm.value = saved.npm
+        busStops.value = saved.bus?.stops ?? []
         calendars.value = saved.calendars
         activeCalendar.value = saved.activeCalendar
         if (saved.screen) {
@@ -335,6 +350,7 @@ async function refresh(first = false) {
         weatherColor: `#${h.weather.color}`,
         calendarColor: `#${h.calendar.color}`,
         npmColor: `#${h.npm.color}`,
+        busColor: `#${h.bus?.color ?? '7dd3fc'}`,
         brightness: Math.max(MIN_BRIGHTNESS, h.brightness),
         power: h.power,
         feature: features.find((f) => modeOf[f.id] === h.mode)?.id ?? saved?.screen?.feature ?? 'text',
@@ -553,6 +569,31 @@ onBeforeUnmount(() => {
           </UFormField>
           <UFormField label="color">
             <ColorPicker v-model="state.calendarColor" />
+          </UFormField>
+        </div>
+
+        <div v-else-if="state.feature === 'bus'" key="bus" class="grid gap-x-6 gap-y-4 p-4 sm:grid-cols-2">
+          <UFormField label="stops & lines" class="sm:col-span-2" help="the next UNIR or STCP bus across every saved stop, updated live">
+            <div v-if="busStops.length" class="grid gap-2">
+              <ul class="flex flex-wrap gap-1.5" aria-label="Watched stops">
+                <li
+                  v-for="s in busStops"
+                  :key="`${s.source ?? 'unir'}:${s.id}`"
+                  class="flex items-center gap-1.5 rounded-full py-1 pl-2.5 pr-2 ring-1 ring-default text-highlighted"
+                >
+                  <span class="rounded bg-elevated px-1.5 py-0.5 text-[10px]">{{ s.source === 'stcp' ? 'STCP' : 'UNIR' }}</span>
+                  <span>{{ s.lines.length ? s.lines.join(', ') : 'all lines' }}</span>
+                  <span class="text-muted">· {{ s.name }}{{ s.code ? ` (${s.code})` : '' }}</span>
+                </li>
+              </ul>
+              <NuxtLink to="/settings#bus" class="text-muted underline-offset-2 hover:underline">add or remove stops in settings</NuxtLink>
+            </div>
+            <NuxtLink v-else to="/settings#bus" class="flex items-center gap-2 text-highlighted underline-offset-2 hover:underline">
+              <UIcon name="i-iconoir-bus" class="size-4 text-muted" />no stops yet<span class="text-muted">· add one in settings</span>
+            </NuxtLink>
+          </UFormField>
+          <UFormField label="color">
+            <ColorPicker v-model="state.busColor" />
           </UFormField>
         </div>
 

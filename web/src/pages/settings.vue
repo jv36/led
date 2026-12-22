@@ -12,6 +12,28 @@ interface Settings {
   presets: Array<string>
   busy: { auto: boolean; soon: number; force: boolean }
   npm: { packages: Array<string>; package: string | null; period: string }
+  bus: { stops: Array<BusStop> }
+}
+interface BusStop {
+  id: string
+  name: string
+  code?: string
+  source?: 'unir' | 'stcp'
+  lines: Array<string>
+}
+interface StopResult extends BusStop {
+  area: string
+  code: string
+  source: 'unir' | 'stcp'
+}
+interface BusPick {
+  id: string
+  name: string
+  code: string
+  source: 'unir' | 'stcp'
+  available: Array<string>
+  allLines: boolean
+  lines: Array<string>
 }
 interface CalendarItem {
   id: string
@@ -24,7 +46,7 @@ interface Place {
   lat: number
   lon: number
 }
-type Section = 'github' | 'npm' | 'weather' | 'calendar' | 'busy' | 'night' | 'presets'
+type Section = 'github' | 'npm' | 'weather' | 'calendar' | 'bus' | 'busy' | 'night' | 'presets'
 
 const toast = useToast()
 const loaded = ref(false)
@@ -39,7 +61,21 @@ const presets = ref<Array<string>>([])
 const newPreset = ref('')
 const npmPackages = ref<Array<string>>([])
 const newPackage = ref('')
-const saved = reactive<Record<Section, boolean>>({ github: false, npm: false, weather: false, calendar: false, busy: false, night: false, presets: false })
+const busStops = ref<Array<BusStop>>([])
+const busQuery = ref('')
+const busResults = ref<Array<StopResult>>([])
+const busSearching = ref(false)
+const pickedStop = ref<BusPick | null>(null)
+const saved = reactive<Record<Section, boolean>>({
+  github: false,
+  npm: false,
+  weather: false,
+  calendar: false,
+  bus: false,
+  busy: false,
+  night: false,
+  presets: false,
+})
 const calendarType = ref<'work' | 'personal'>('work')
 const busy = reactive({ auto: false, soon: 15 })
 
@@ -88,6 +124,48 @@ watch(query, (q) => {
     searching.value = false
   }, 350)
 })
+let busTimer: ReturnType<typeof setTimeout> | undefined
+watch(busQuery, (q) => {
+  clearTimeout(busTimer)
+  if (q.trim().length < 2) return (busResults.value = [])
+  busTimer = setTimeout(async () => {
+    busSearching.value = true
+    busResults.value = await $fetch<Array<StopResult>>('/api/stops', { query: { q } }).catch(() => [])
+    busSearching.value = false
+  }, 350)
+})
+function pickBusStop(r: StopResult) {
+  pickedStop.value = { id: r.id, name: r.name, code: r.code, source: r.source, available: r.lines, allLines: true, lines: [] }
+  busQuery.value = ''
+  busResults.value = []
+}
+const sourceLabel = (source?: string) => (source === 'stcp' ? 'STCP' : 'UNIR')
+function toggleBusLine(line: string) {
+  const p = pickedStop.value
+  if (!p) return
+  p.lines = p.lines.includes(line) ? p.lines.filter((l) => l !== line) : [...p.lines, line]
+}
+function setAllBusLines(all: boolean) {
+  if (pickedStop.value) pickedStop.value.allLines = all
+}
+function addBusStop() {
+  const p = pickedStop.value
+  if (!p) return
+  if (!p.allLines && !p.lines.length) return toast.add({ title: 'Pick at least one line or all lines', color: 'error' })
+  save('bus', async () => {
+    const r = (await put('bus', { add: { id: p.id, name: p.name, code: p.code, source: p.source, lines: p.allLines ? [] : p.lines } })) as {
+      stops: Array<BusStop>
+    }
+    busStops.value = r.stops
+    pickedStop.value = null
+  })
+}
+function removeBusStop(id: string) {
+  save('bus', async () => {
+    const r = (await put('bus', { remove: id })) as { stops: Array<BusStop> }
+    busStops.value = r.stops
+  })
+}
 function pickPlace(p: Place) {
   weather.value = p
   query.value = ''
@@ -142,11 +220,15 @@ onMounted(async () => {
     Object.assign(busy, { auto: s.busy.auto, soon: s.busy.soon })
     presets.value = s.presets
     npmPackages.value = s.npm.packages
+    busStops.value = s.bus?.stops ?? []
   } finally {
     loaded.value = true
   }
 })
-onBeforeUnmount(() => clearTimeout(searchTimer))
+onBeforeUnmount(() => {
+  clearTimeout(searchTimer)
+  clearTimeout(busTimer)
+})
 </script>
 
 <template>
@@ -323,7 +405,101 @@ onBeforeUnmount(() => clearTimeout(searchTimer))
         </div>
       </section>
 
-      <section id="busy" class="card rise scroll-mt-6" style="--i: 5">
+      <section id="bus" class="card rise scroll-mt-6" style="--i: 5">
+        <div class="flex items-center justify-between border-b border-default px-4 py-3 text-[11px] uppercase tracking-wider text-muted">
+          <span>bus</span><span v-if="saved.bus" class="normal-case tracking-normal text-emerald-500">saved</span>
+        </div>
+        <div class="grid gap-4 p-4">
+          <p v-if="!busStops.length" class="flex items-center gap-2 text-highlighted"><UIcon name="i-iconoir-bus" class="size-4 text-muted" />no stops yet</p>
+          <ul v-else class="grid gap-1.5" aria-label="Bus stops">
+            <li v-for="s in busStops" :key="`${s.source ?? 'unir'}:${s.id}`" class="flex items-center gap-3 rounded-md px-3 py-2 ring-1 ring-default">
+              <div class="min-w-0 flex-1">
+                <div class="truncate text-highlighted">{{ s.name }}</div>
+                <div class="truncate text-muted">
+                  {{ [sourceLabel(s.source), s.lines.length ? s.lines.join(', ') : 'all lines', s.code].filter(Boolean).join(' · ') }}
+                </div>
+              </div>
+              <UButton color="neutral" variant="ghost" size="xs" icon="i-iconoir-trash" :aria-label="`Remove ${s.name}`" @click="removeBusStop(s.id)" />
+            </li>
+          </ul>
+          <UFormField label="search a stop or line" help="real-time UNIR and STCP buses; the soonest across every saved stop shows on the panel">
+            <UInput
+              v-model="busQuery"
+              icon="i-iconoir-bus"
+              size="lg"
+              class="w-full"
+              placeholder="Polo Universitário, 5002 or prt:191"
+              :loading="busSearching"
+              :ui="{ base: 'font-mono' }"
+            />
+          </UFormField>
+          <ul v-if="busResults.length" class="grid max-h-64 gap-1 overflow-auto" aria-label="Stops">
+            <li v-for="r in busResults" :key="`${r.source}:${r.id}`">
+              <button
+                type="button"
+                class="flex w-full items-center justify-between gap-3 rounded-md px-3 py-2 text-left ring-1 ring-default transition duration-150 ease-out hover:bg-elevated"
+                @click="pickBusStop(r)"
+              >
+                <span class="min-w-0">
+                  <span class="block truncate text-highlighted">
+                    <span class="mr-1 rounded bg-elevated px-1.5 py-0.5 text-[10px]">{{ sourceLabel(r.source) }}</span
+                    >{{ r.name }}
+                  </span>
+                  <span class="block truncate text-muted">
+                    {{
+                      [r.area, r.code, r.lines.length ? `${r.lines.slice(0, 6).join(', ')}${r.lines.length > 6 ? '…' : ''}` : ''].filter(Boolean).join(' · ')
+                    }}
+                  </span>
+                </span>
+              </button>
+            </li>
+          </ul>
+          <div v-if="pickedStop" class="grid gap-3 rounded-md p-3 ring-1 ring-default">
+            <div class="flex items-center justify-between gap-3">
+              <span class="flex min-w-0 items-center gap-2 text-highlighted">
+                <UIcon name="i-iconoir-bus" class="size-4 shrink-0 text-muted" />
+                <span class="shrink-0 rounded bg-elevated px-1.5 py-0.5 text-[10px]">{{ sourceLabel(pickedStop.source) }}</span>
+                <span class="truncate">{{ pickedStop.name }}</span>
+                <span v-if="pickedStop.code" class="shrink-0 text-muted">{{ pickedStop.code }}</span>
+              </span>
+              <UButton color="neutral" variant="ghost" size="xs" icon="i-iconoir-xmark" @click="pickedStop = null">cancel</UButton>
+            </div>
+            <USwitch :model-value="pickedStop.allLines" label="all lines at this stop" @update:model-value="setAllBusLines" />
+            <div v-if="!pickedStop.allLines" class="flex flex-wrap gap-1.5" role="group" :aria-label="`Lines at ${pickedStop.name}`">
+              <button
+                v-for="line in pickedStop.available"
+                :key="line"
+                type="button"
+                class="rounded-full px-2.5 py-1 ring-1 ring-default transition duration-150 ease-out"
+                :class="pickedStop.lines.includes(line) ? 'bg-inverted text-inverted ring-inverted' : 'text-toned hover:text-highlighted'"
+                :aria-pressed="pickedStop.lines.includes(line)"
+                @click="toggleBusLine(line)"
+              >
+                {{ line }}
+              </button>
+            </div>
+            <div class="flex justify-end">
+              <UButton
+                type="button"
+                icon="i-iconoir-plus"
+                color="neutral"
+                variant="soft"
+                size="sm"
+                :disabled="!pickedStop.allLines && !pickedStop.lines.length"
+                @click="addBusStop"
+              >
+                add stop
+              </UButton>
+            </div>
+          </div>
+          <p class="text-muted">
+            Real-time arrivals from TMP GO Hub (UNIR) and STCP's API, updated on the Pi every 15 seconds. The panel shows the soonest bus across all saved stops
+            as its line and wait time, e.g. “5002 3m”.
+          </p>
+        </div>
+      </section>
+
+      <section id="busy" class="card rise scroll-mt-6" style="--i: 6">
         <div class="flex items-center justify-between border-b border-default px-4 py-3 text-[11px] uppercase tracking-wider text-muted">
           <span>busy light</span><span v-if="saved.busy" class="normal-case tracking-normal text-emerald-500">saved</span>
         </div>
@@ -351,7 +527,7 @@ onBeforeUnmount(() => clearTimeout(searchTimer))
         </div>
       </section>
 
-      <section id="night" class="card rise scroll-mt-6" style="--i: 6">
+      <section id="night" class="card rise scroll-mt-6" style="--i: 7">
         <div class="flex items-center justify-between border-b border-default px-4 py-3 text-[11px] uppercase tracking-wider text-muted">
           <span>night mode</span><span v-if="saved.night" class="normal-case tracking-normal text-emerald-500">saved</span>
         </div>
@@ -367,7 +543,7 @@ onBeforeUnmount(() => clearTimeout(searchTimer))
         </div>
       </section>
 
-      <section id="presets" class="card rise scroll-mt-6" style="--i: 7">
+      <section id="presets" class="card rise scroll-mt-6" style="--i: 8">
         <div class="flex items-center justify-between border-b border-default px-4 py-3 text-[11px] uppercase tracking-wider text-muted">
           <span>text presets</span><span v-if="saved.presets" class="normal-case tracking-normal text-emerald-500">saved</span>
         </div>

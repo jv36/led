@@ -41,7 +41,15 @@ export interface NpmSettings {
   period: (typeof NPM_PERIODS)[number]
 }
 export const DEFAULT_NPM: NpmSettings = { packages: [], package: null, period: 'last-week' }
-export const FEATURES = ['text', 'stars', 'npm', 'clock', 'weather', 'calendar', 'busy'] as const
+export interface BusStop {
+  id: string
+  name: string
+  code?: string
+  source: 'unir' | 'stcp'
+  // empty means every line serving the stop
+  lines: Array<string>
+}
+export const FEATURES = ['text', 'stars', 'npm', 'clock', 'weather', 'calendar', 'bus', 'busy'] as const
 // what the control page last put on the panel, with every screen's settings
 export interface ScreenSettings {
   feature: (typeof FEATURES)[number]
@@ -56,6 +64,7 @@ export interface ScreenSettings {
   weatherColor: string
   calendarColor: string
   npmColor: string
+  busColor: string
 }
 
 // one emoji fills the 16px panel height, so these read at a glance on the desk
@@ -70,6 +79,8 @@ export const getPresets = async () => (await store().getItem<Array<string>>('pre
 export const getScreen = () => store().getItem<ScreenSettings>('screen')
 export const getBusy = async () => ({ ...DEFAULT_BUSY, ...(await store().getItem<BusySettings>('busy')) })
 export const getNpm = async () => ({ ...DEFAULT_NPM, ...(await store().getItem<NpmSettings>('npm')) })
+export const getBusStops = async (): Promise<Array<BusStop>> =>
+  ((await store().getItem<Array<BusStop>>('bus')) ?? []).map((s) => ({ ...s, source: s.source === 'stcp' ? 'stcp' : 'unir' }))
 // a calendar saved before types existed: work when its name says so
 export const calendarType = (c: CalendarEntry) => c.type ?? (/work/i.test(c.name) ? 'work' : 'personal')
 
@@ -101,6 +112,7 @@ export function pushConfig(config: {
   night?: NightSettings
   busy?: BusySettings & { urls: Array<string> }
   npm?: { package: string | null; period: string }
+  bus?: { stops: Array<BusStop> }
 }) {
   return $fetch(`${useRuntimeConfig().ledApi}/config`, { method: 'POST', body: config })
 }
@@ -122,6 +134,7 @@ export function restoreScreen(s: ScreenSettings) {
   if (s.feature === 'calendar') return post('calendar', { color: hex(s.calendarColor) })
   if (s.feature === 'busy') return post('busy', {})
   if (s.feature === 'npm') return post('npm', { color: hex(s.npmColor) })
+  if (s.feature === 'bus') return post('bus', { color: hex(s.busColor) })
   return post('stars', { color: hex(s.starsColor) })
 }
 

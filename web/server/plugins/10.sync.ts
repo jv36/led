@@ -3,6 +3,7 @@ import { getSavedStars, pushStars } from '#server/utils/repo'
 import {
   busyConfig,
   getActiveCalendar,
+  getBusStops,
   getNight,
   getNpm,
   getSavedPanel,
@@ -18,7 +19,7 @@ import {
 // screen back. Retry until it works: the Python service restarts with this server on every
 // deploy, and after a power cut the network can take minutes to come back (the stars need GitHub).
 async function sync() {
-  const [stars, panel, weather, calendar, night, screen, npm] = await Promise.all([
+  const [stars, panel, weather, calendar, night, screen, npm, busStops] = await Promise.all([
     getSavedStars(),
     getSavedPanel(),
     getWeather(),
@@ -26,12 +27,17 @@ async function sync() {
     getNight(),
     getScreen(),
     getNpm(),
+    getBusStops(),
   ])
   // only the sections that were saved, so unset ones keep the Python defaults
   const config: Record<string, unknown> = Object.fromEntries(
-    Object.entries({ weather, calendar: calendar && { url: calendar.url }, night, npm: npm.package && { package: npm.package, period: npm.period } }).filter(
-      ([, v]) => v,
-    ),
+    Object.entries({
+      weather,
+      calendar: calendar && { url: calendar.url },
+      night,
+      npm: npm.package && { package: npm.package, period: npm.period },
+      bus: busStops.length > 0 && { stops: busStops },
+    }).filter(([, v]) => v),
   )
   // the busy light always gets its calendars and settings (defaults when never saved)
   config.busy = await busyConfig()

@@ -1,8 +1,10 @@
 """Data for the weather, calendar and npm screens, and the night mode window. No panel code here."""
 import json
+import math
 import re
 import urllib.request
 from datetime import date, datetime, timedelta
+from urllib.parse import quote
 
 import icalendar
 import recurring_ical_events
@@ -57,6 +59,57 @@ def npm_text(n):
         n /= 1000
         if n < 999.5 or unit == "B":
             return (f"{n:.2f}" if n < 9.995 else f"{n:.1f}" if n < 99.95 else f"{n:.0f}") + unit
+
+
+def fetch_bus_etas(stop_id, source="unir"):
+    """Next buses at one stop as [{"line", "eta_seconds"}], live from UNIR or STCP."""
+    sid = quote(str(stop_id), safe="")
+    if source == "stcp":
+        url = f"https://stcp.pt/api/stops/{sid}/realtime"
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "pi-led"}), timeout=15) as r:
+            arrivals = json.load(r).get("arrivals") or []
+        buses = []
+        for a in arrivals:
+            line = str(a.get("route_short_name") or a.get("route_long_name") or "").strip()
+            if not line or a.get("arrival_minutes") is None:
+                continue
+            try:
+                buses.append({"line": line, "eta_seconds": max(0.0, float(a["arrival_minutes"]) * 60)})
+            except (TypeError, ValueError):
+                continue
+        return buses
+    # TMP GO Hub: real-time UNIR ETAs at one stop (the feed covers the UT1-UT6 operator lots)
+    url = f"https://go.tmlmobilidade.pt/hub/api/v1/53JAZ/eta/by-stop/{sid}"
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "pi-led"}), timeout=15) as r:
+        rows = json.load(r).get("data") or []
+    buses = []
+    for row in rows:
+        line = bus_line(row.get("trip_id"))
+        try:
+            seconds = float(row.get("eta_seconds"))
+        except (TypeError, ValueError):
+            continue
+        if line:
+            buses.append({"line": line, "eta_seconds": seconds})
+    return buses
+
+
+def bus_line(trip_id):
+    """The line number in a GO Hub trip id like "[6SZUY][KJTOU]A-U:5002:0:1:1310"."""
+    try:
+        return str(trip_id).split("]")[-1].split(":")[1]
+    except IndexError:
+        return None
+
+
+def bus_text(seconds):
+    """Wait time in at most three characters, next to a four-digit line: "now", "12m" or "1h"."""
+    if seconds <= 45:
+        return "now"
+    minutes = math.ceil(seconds / 60)
+    if minutes < 100:
+        return f"{minutes}m"
+    return f"{minutes // 60}h"
 
 
 def fetch_ics(url):
@@ -161,6 +214,11 @@ if __name__ == "__main__":
     assert npm_text(503_269) == "503k" and npm_text(999_499) == "999k" and npm_text(999_999) == "1.00M"
     assert npm_text(9_545_513) == "9.55M" and npm_text(123_456_789) == "123M"
     assert NPM_NAME.match("@kubb/core") and NPM_NAME.match("react") and not NPM_NAME.match("React") and not NPM_NAME.match("../x")
+    assert bus_line("[6SZUY][KJTOU]A-U:5002:0:1:1310") == "5002"
+    assert bus_line("[FR6KW][1H6XC]4:7324:0:1:1330") == "7324" and bus_line("bad") is None
+    assert bus_text(-10) == "now" and bus_text(45) == "now" and bus_text(46) == "1m" and bus_text(59) == "1m"
+    assert bus_text(60) == "1m" and bus_text(61) == "2m" and bus_text(59 * 60) == "59m" and bus_text(99 * 60) == "99m"
+    assert bus_text(100 * 60) == "1h" and bus_text(23 * 3600) == "23h"
     assert calendar_text(None, now) == "free"
     assert calendar_text((now + timedelta(minutes=11, seconds=30), now, ""), now) == "in 12m"
     assert calendar_text((now - timedelta(minutes=5), now, ""), now) == "now"

@@ -6,6 +6,7 @@ import {
   calendarType,
   FEATURES,
   getActiveCalendar,
+  getBusStops,
   getBusy,
   getCalendars,
   getNpm,
@@ -102,6 +103,40 @@ export default defineEventHandler(async (event) => {
     await useStorage('settings').setItem('npm', npm)
     return npm
   }
+  if (section === 'bus') {
+    // {add: {id, name, code, source, lines}} or {remove: id}; lines empty means every line at that stop
+    let stops = await getBusStops()
+    if (body.add && typeof body.add === 'object') {
+      const { id, name, code, source, lines } = body.add as { id?: unknown; name?: unknown; code?: unknown; source?: unknown; lines?: unknown }
+      const stopId = String(id ?? '').trim()
+      if (!/^[\w.-]+$/.test(stopId)) throw bad('stop id looks wrong')
+      if (source !== undefined && source !== 'unir' && source !== 'stcp') throw bad('unknown bus source')
+      const busSource: 'unir' | 'stcp' = source === 'stcp' ? 'stcp' : 'unir'
+      const stopLines = Array.isArray(lines)
+        ? [...new Set(lines.map((line) => String(line).trim()).filter((line) => /^[\w-]{1,8}$/.test(line)))].slice(0, 50)
+        : []
+      stops = [
+        ...stops.filter((s) => s.id !== stopId),
+        {
+          id: stopId,
+          name:
+            String(name ?? '')
+              .trim()
+              .slice(0, 80) || stopId,
+          code: String(code ?? '')
+            .trim()
+            .slice(0, 60),
+          source: busSource,
+          lines: stopLines,
+        },
+      ].slice(-20)
+    } else if (typeof body.remove === 'string') {
+      stops = stops.filter((s) => s.id !== body.remove)
+    } else throw bad('send add or remove')
+    await pushConfig({ bus: { stops } })
+    await useStorage('settings').setItem('bus', stops)
+    return { stops }
+  }
   if (section === 'night') {
     const night = { enabled: Boolean(body.enabled), off: String(body.off ?? '23:00'), on: String(body.on ?? '07:00') }
     if (!HM_PATTERN.test(night.off) || !HM_PATTERN.test(night.on) || night.off === night.on) throw bad('times must be HH:MM and differ')
@@ -133,6 +168,7 @@ export default defineEventHandler(async (event) => {
       weatherColor: color(s.weatherColor, '#ffffff'),
       calendarColor: color(s.calendarColor, '#f0b049'),
       npmColor: color(s.npmColor, '#cb3837'),
+      busColor: color(s.busColor, '#7dd3fc'),
     }
     await useStorage('settings').setItem('screen', screen)
     return screen
