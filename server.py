@@ -329,6 +329,7 @@ config = {
 }
 bus_cache = {}  # (source, stop id) -> (fetched at, ETAs)
 BUS_TTL = 15  # GO Hub's ETA cache is 3 s; 15 s keeps the panel current without hammering it
+BUS_GRACE = 15  # seconds a just-passed bus may still count as "agora" before the next one takes over
 ics_cache = {}  # url -> (fetched at, ics bytes), shared by the calendar screen and the busy light
 busy = {"state": "free", "at": None, "auto_from": None}  # auto_from: the screen to go back to
 cache = {"weather": None, "weather_at": 0}
@@ -453,7 +454,7 @@ def bus_screen():
                 eta = float(r.get("eta_seconds"))
             except (TypeError, ValueError):
                 continue
-            if eta < -45:  # already passed, or the feed stopped updating it
+            if eta < -BUS_GRACE:  # already passed, or the feed stopped updating it
                 continue
             if best is None or eta < best[0]:
                 best = (eta, line, r, source)

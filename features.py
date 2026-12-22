@@ -4,7 +4,7 @@ import math
 import re
 import time
 import urllib.request
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from urllib.parse import quote
 
 import icalendar
@@ -62,6 +62,16 @@ def npm_text(n):
             return (f"{n:.2f}" if n < 9.995 else f"{n:.1f}" if n < 99.95 else f"{n:.0f}") + unit
 
 
+def _iso_seconds(value, now):
+    try:
+        when = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return (when - now).total_seconds()
+
+
 def fetch_bus_etas(stop_id, source="unir"):
     """Next buses at one stop as [{"line", "eta_seconds", ...}], with destination or UNIR pattern."""
     sid = quote(str(stop_id), safe="")
@@ -69,31 +79,36 @@ def fetch_bus_etas(stop_id, source="unir"):
         url = f"https://stcp.pt/api/stops/{sid}/realtime"
         with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "pi-led"}), timeout=15) as r:
             arrivals = json.load(r).get("arrivals") or []
+        now = datetime.now(timezone.utc)
         buses = []
         for a in arrivals:
             line = str(a.get("route_short_name") or a.get("route_long_name") or "").strip()
-            if not line or a.get("arrival_minutes") is None:
+            if not line:
                 continue
-            try:
-                buses.append(
-                    {
-                        "line": line,
-                        "eta_seconds": max(0.0, float(a["arrival_minutes"]) * 60),
-                        "destination": str(a.get("trip_headsign") or "").strip(),
-                    }
-                )
-            except (TypeError, ValueError):
+            # arrival_minutes is a rounded 0 for a bus several minutes late, so count from the timestamp
+            seconds = _iso_seconds(a.get("estimated_arrival_time"), now)
+            if seconds is None and a.get("arrival_minutes") is not None:
+                try:
+                    seconds = max(0.0, float(a["arrival_minutes"]) * 60)
+                except (TypeError, ValueError):
+                    seconds = None
+            if seconds is None:
                 continue
+            buses.append({"line": line, "eta_seconds": seconds, "destination": str(a.get("trip_headsign") or "").strip()})
         return buses
     # TMP GO Hub: real-time UNIR ETAs at one stop (the feed covers the UT1-UT6 operator lots)
     url = f"https://go.tmlmobilidade.pt/hub/api/v1/53JAZ/eta/by-stop/{sid}"
     with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "pi-led"}), timeout=15) as r:
-        rows = json.load(r).get("data") or []
+        payload = json.load(r)
+    rows = payload.get("data") or []
+    sent = payload.get("timestamp")
+    now = float(sent) / 1000 if isinstance(sent, (int, float)) else time.time()
     buses = []
     for row in rows:
         line = bus_line(row.get("trip_id"))
         try:
-            seconds = float(row.get("eta_seconds"))
+            # eta_at is an absolute time, so a stale cached feed still counts down instead of staying "agora"
+            seconds = float(row["eta_at"]) / 1000 - now if row.get("eta_at") is not None else float(row.get("eta_seconds"))
         except (TypeError, ValueError):
             continue
         if line:
@@ -135,9 +150,12 @@ def fetch_bus_headsign(pattern_id):
     return headsign
 
 
+BUS_NOW_SECONDS = 30
+
+
 def bus_text(seconds):
     """Wait time in at most five characters, next to a four-digit line: "agora", "12m" or "1h"."""
-    if seconds <= 45:
+    if seconds <= BUS_NOW_SECONDS:
         return "agora"
     minutes = math.ceil(seconds / 60)
     if minutes < 100:
@@ -251,7 +269,7 @@ if __name__ == "__main__":
     assert bus_line("[FR6KW][1H6XC]4:7324:0:1:1330") == "7324" and bus_line("bad") is None
     assert bus_pattern("[6SZUY][KJTOU]A-U:6305:0:1:1350") == "[KJTOU]rt:6305:0:1"
     assert bus_pattern("[FR6KW][1H6XC]4:7324:0:1:1330") == "[1H6XC]rt:7324:0:1" and bus_pattern("bad") is None
-    assert bus_text(-10) == "agora" and bus_text(45) == "agora" and bus_text(46) == "1m" and bus_text(59) == "1m"
+    assert bus_text(-10) == "agora" and bus_text(30) == "agora" and bus_text(31) == "1m" and bus_text(59) == "1m"
     assert bus_text(60) == "1m" and bus_text(61) == "2m" and bus_text(59 * 60) == "59m" and bus_text(99 * 60) == "99m"
     assert bus_text(100 * 60) == "1h" and bus_text(23 * 3600) == "23h"
     assert calendar_text(None, now) == "free"
