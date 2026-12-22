@@ -207,6 +207,44 @@ def fetch_planes(lat, lon, radius_km):
         return json.load(r).get("ac") or []
 
 
+_route_cache = {}  # callsign -> (fetched at, route or None)
+
+
+def fetch_flight_route(callsign):
+    """Origin, destination and airline for a callsign from adsbdb (free, no key)."""
+    cs = str(callsign or "").strip().upper()
+    if not cs:
+        return None
+    at, route = _route_cache.get(cs, (0, None))
+    ttl = 12 * 3600 if route else 3600
+    if at and time.time() - at < ttl:
+        return route
+    url = f"https://api.adsbdb.com/v0/callsign/{quote(cs, safe='')}"
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "pi-led"}), timeout=15) as r:
+            payload = json.load(r)
+    except Exception:
+        route = None
+    else:
+        route_info = (payload.get("response") or {}).get("flightroute") or {}
+        origin = route_info.get("origin") or {}
+        destination = route_info.get("destination") or {}
+        airline = route_info.get("airline") or {}
+        origin_code = origin.get("iata_code") or origin.get("icao_code")
+        destination_code = destination.get("iata_code") or destination.get("icao_code")
+        route = (
+            {
+                "origin": str(origin_code),
+                "destination": str(destination_code),
+                "airline": {"name": str(airline.get("name") or ""), "iata": str(airline.get("iata") or ""), "icao": str(airline.get("icao") or "")},
+            }
+            if origin_code and destination_code
+            else None
+        )
+    _route_cache[cs] = (time.time(), route)
+    return route
+
+
 def fetch_ics(url):
     # webcal:// is how calendar apps hand out these links, and it is plain https
     url = re.sub(r"^webcal://", "https://", url.strip())
@@ -320,6 +358,7 @@ if __name__ == "__main__":
     assert closest_plane([], 41.0, -8.6) is None
     assert closest_plane([{"lat": 41.0, "lon": -8.6, "flight": "OLD", "seen_pos": 999}], 41.0, -8.6) is None
     assert closest_plane([{"lat": 41.0, "lon": -8.6, "flight": "PARKED", "alt_baro": "ground"}], 41.0, -8.6) is None
+    assert fetch_flight_route("") is None
     near = closest_plane(
         [{"lat": 41.01, "lon": -8.6, "flight": "FAR ", "t": "A320", "alt_baro": 10000}, {"lat": 41.0, "lon": -8.6, "flight": "TAP123", "t": "A21N", "alt_baro": 20000}],
         41.0,

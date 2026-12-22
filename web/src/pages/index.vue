@@ -555,7 +555,7 @@ onBeforeUnmount(() => {
         </div>
 
         <div v-else-if="state.feature === 'planes'" key="planes" class="grid gap-x-6 gap-y-4 p-4 sm:grid-cols-2">
-          <UFormField label="location" class="sm:col-span-2" help="the closest aircraft from adsb.lol, checked every 3 minutes">
+          <UFormField label="location" class="sm:col-span-2" help="the closest aircraft with its airline logo and route, checked every 3 minutes">
             <NuxtLink to="/settings#planes" class="flex items-center gap-2 text-highlighted underline-offset-2 hover:underline">
               <UIcon name="i-iconoir-map-pin" class="size-4 text-muted" />{{ planesName ?? 'no place set' }} · {{ planesRadius }} km<span class="text-muted"
                 >· change in settings</span

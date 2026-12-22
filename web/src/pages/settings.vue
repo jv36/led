@@ -136,9 +136,9 @@ watch(planeQuery, (q) => {
   if (q.trim().length < 2) return (planePlaces.value = [])
   planeTimer = setTimeout(async () => {
     planeSearching.value = true
-    planePlaces.value = await $fetch<Array<Place>>('/api/geocode', { query: { q } }).catch(() => [])
+    planePlaces.value = await $fetch<Array<Place>>('/api/geocode', { query: { q, address: 1 } }).catch(() => [])
     planeSearching.value = false
-  }, 350)
+  }, 500)
 })
 let busTimer: ReturnType<typeof setTimeout> | undefined
 watch(busQuery, (q) => {
@@ -375,13 +375,13 @@ onBeforeUnmount(() => {
             </span>
             <UButton v-if="planes.lat !== null" color="neutral" variant="ghost" size="xs" icon="i-iconoir-xmark" @click="clearPlanePlace">clear</UButton>
           </div>
-          <UFormField label="search a place" help="the closest aircraft from adsb.lol, checked every 3 minutes">
+          <UFormField label="search an address or street" help="the closest aircraft, with its airline logo and route, checked every 3 minutes">
             <UInput
               v-model="planeQuery"
               icon="i-iconoir-search"
               size="lg"
               class="w-full"
-              placeholder="Porto"
+              placeholder="Rua de Santa Catarina 100, Porto"
               :loading="planeSearching"
               :ui="{ base: 'font-mono' }"
             />

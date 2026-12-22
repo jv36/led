@@ -525,17 +525,41 @@ def planes_data():
     return planes_state["ac"]
 
 
+@lru_cache(maxsize=64)
+def airline_logo(code):
+    code = str(code or "").strip().upper()
+    if not re.fullmatch(r"[A-Z0-9]{2,3}", code):
+        return None
+    url = f"https://images.kiwi.com/airlines/64/{code}.png"
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "pi-led"}), timeout=10) as r:
+            data = r.read()
+        logo = Image.open(io.BytesIO(data)).convert("RGBA")
+    except Exception:
+        return None
+    resample = getattr(Image, "Resampling", Image).LANCZOS
+    logo.thumbnail((16, 16), resample)
+    return logo
+
+
 def planes_screen():
     p = config["planes"]
     if p["lat"] is None:
-        return None, "sem local"
+        return None, "sem local", None
     plane = features.closest_plane(planes_data(), p["lat"], p["lon"])
     if not plane:
-        return None, "sem aviões"
+        return None, "sem aviões", None
     callsign = (plane.get("callsign") or "?")[:8]
-    distance = plane["distance_km"]
-    dist = f"{distance:.1f}km" if distance < 10 else f"{distance:.0f}km"
-    top = f"{callsign} {dist}"
+    route = None
+    if plane.get("callsign"):
+        try:
+            route = features.fetch_flight_route(plane["callsign"])
+        except Exception as e:
+            print(f"plane route failed: {e}", flush=True)
+    if route and route.get("origin") and route.get("destination"):
+        bottom = f"{route['origin']}-{route['destination']}"[:12]
+        airline = (route.get("airline") or {}).get("iata")
+        return callsign, bottom, airline_logo(airline) if airline else None
     kind = (plane.get("type") or plane.get("registration") or "?")[:5]
     altitude = plane.get("altitude")
     if isinstance(altitude, (int, float)):
@@ -546,17 +570,21 @@ def planes_screen():
         alt = f"{round(plane['speed'])}kt"
     else:
         alt = "--"
-    bottom = f"{kind} {alt}"
-    return top, bottom
+    return callsign, f"{kind} {alt}", None
 
 
-def plane_frame(top, bottom, color):
+def plane_frame(top, bottom, logo, color):
     img = Image.new("RGB", (64, 16))
+    x0 = 0
+    if logo is not None:
+        img.paste(logo, (0, (16 - logo.height) // 2), logo)
+        x0 = logo.width + 2
+    avail = 64 - x0
     for text, y in ((top, 0), (bottom, 8)):
         rows = small_text_preview(text)["rows"]
         tw = len(rows[0]) if rows else 0
         if tw:
-            paint(img, rows, (64 - tw) // 2, color, y)
+            paint(img, rows, max(0, x0 + (avail - tw) // 2), color, y)
     return img
 
 
@@ -805,18 +833,18 @@ def show_screen(name, force=True, switching=False):
         drawn[name] = (source, text, color, dest)
         return
     if name == "planes":
-        top, bottom = planes_screen()
+        top, bottom, logo = planes_screen()
         color = config["planes"]["color"]
-        if not force and drawn.get(name) == (top, bottom, color):
+        if not force and drawn.get(name) == (top, bottom, logo, color):
             return
-        img = message_frame(bottom, color) if top is None else plane_frame(top, bottom, color)
+        img = message_frame(bottom, color) if top is None else plane_frame(top, bottom, logo, color)
         if switching:
             wipe(img)
         buf = io.BytesIO()
         img.save(buf, "PNG")
         run("send_image_hex", {"hex_string": buf.getvalue().hex(), "file_extension": ".png"})
         screen["img"] = img
-        drawn[name] = (top, bottom, color)
+        drawn[name] = (top, bottom, logo, color)
         return
     icon, text = SCREENS[name]()
     color = config[name]["color"]
@@ -1046,8 +1074,8 @@ class Handler(BaseHTTPRequestHandler):
                         g["dest"] = {"rows": rows, "pause": TITLE_PAUSE_MS, "ms": TITLE_MS, "step": step}
                 return self.reply(200, g)
             if name == "planes":
-                top, bottom = planes_screen()
-                g = marked_grid(lambda c: message_frame(bottom, c) if top is None else plane_frame(top, bottom, c))
+                top, bottom, logo = planes_screen()
+                g = marked_grid(lambda c: message_frame(bottom, c) if top is None else plane_frame(top, bottom, logo, c))
                 return self.reply(200, g)
             icon, text = SCREENS[name]()
             g = marked_grid(lambda c: compose(icon, text, c))
